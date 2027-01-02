@@ -35,10 +35,8 @@ class Sandboxed(TaskCase):
         if subprocess.run([*BOX, "true"], capture_output=True).returncode:
             self.skipTest("no namespaces here")
         super().setUp()
-        self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE"))}
+        self.walled()
         self.env["T3CODE_THREAD_ID"] = "m"
-        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):  # Here the walls are real.
-            note.unlink()
         self.base = Path(self.tmp.name)
         self.folder = self.base / "cache/agent-harness"
         self.outside()
@@ -86,17 +84,17 @@ class Sandboxed(TaskCase):
         self.git("commit", "-qm", "first", "--allow-empty", cwd=new)
         self.does(BOX, AGENT, "task", "init", cwd=new)
         for number, when in enumerate(("before", "after"), 1):
-            self.assertIn(f"Added task {number}", self.does(BOX, AGENT, "task", "add", f"Fix it {when}", "--as", "small", cwd=new))
+            self.assertIn(f"Fix it {when}", self.does(BOX, AGENT, "task", "add", f"Fix it {when}", "--new", "Box", cwd=new))
             self.assertIn(f"Fix it {when}", self.does(BOX, AGENT, "task", "show", str(number), cwd=new))
             self.assertNotIn("has ended", self.does(BOX, AGENT, "task"))
             self.restart()
 
     def test_the_daemon_runs_nothing_for_a_box_outside_it(self):
         """What the box hides stays hidden: the list in the box is another one, and the one outside is not written for it."""
-        self.task("add", "Outside")
+        self.new("Outside")
         book = (self.repo / ".git/agent/tasks.json").read_text()
         hidden = ["unshare", "--user", "--map-root-user", "--mount", "--", "sh", "-c", 'mount -t tmpfs none .git/agent && exec "$@"', "sh", *BOX]
-        self.run_in(hidden, AGENT, "task", "add", "In the box only", "--as", "small")
+        self.run_in(hidden, AGENT, "task", "add", "In the box only", "--new", "Box")
         self.assertEqual((self.repo / ".git/agent/tasks.json").read_text(), book)
 
     def test_the_daemon_answers_the_lookups(self):
@@ -108,7 +106,7 @@ class Sandboxed(TaskCase):
 
     def test_the_guard_decides_as_outside(self):
         self.write(".claude/settings.json", json.dumps({"permissions": {"deny": ["Bash(forbidden:*)"]}}))
-        self.task("add", "Fix it")  # The project now has tasks, so the hook takes its commands.
+        self.new("Fix it")  # The project now has tasks, so the hook takes its commands.
         for box in ([], BOX):
             for command, code, word in (("forbidden now", 2, "your settings deny"), ("echo hi", 0, "room run")):
                 hook = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "m", "cwd": str(self.repo), "permission_mode": "bypassPermissions"}
@@ -123,7 +121,7 @@ class Sandboxed(TaskCase):
         for number, box in enumerate(([], BOX)):
             first, second, go = (self.base / f"{name}{number}" for name in ("first", "second", "go"))
             command = (f"{AGENT} task > {first}.part 2>&1; mv {first}.part {first}; while [ ! -e {go} ]; do sleep 0.05; done; "
-                       f"{AGENT} task add 'Fix {number}' --as small > {second} 2>&1; {AGENT} find one a.txt >> {second}; echo two > a.txt")
+                       f"{AGENT} task add 'Fix {number}' --new Box > {second} 2>&1; {AGENT} find one a.txt >> {second}; echo two > a.txt")
             words, how = self.room(box, command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             with subprocess.Popen(words, **how) as running:
                 self.addCleanup(running.kill)
@@ -132,8 +130,8 @@ class Sandboxed(TaskCase):
                 go.touch()
                 said = running.communicate(timeout=60)[0]
             self.assertNotIn("has ended", first.read_text(), box)
-            self.assertIn("Added task", second.read_text(), f"{box}\n{said}")
-            self.assertIn("a.txt", second.read_text().split("Added task")[1], box)
+            self.assertIn("bundle", second.read_text(), f"{box}\n{said}")
+            self.assertIn("a.txt", second.read_text().split("bundle")[1], box)
             self.assertEqual((running.returncode != 0, (self.repo / "a.txt").read_text()), (True, "one\n"), f"{box}\n{said}")  # The walls held.
 
     def test_a_room_says_what_to_do_from_a_folder_of_no_project(self):
@@ -143,7 +141,7 @@ class Sandboxed(TaskCase):
         self.git("init", "-q", "other", cwd=self.repo)  # A folder in the project that is another repository.
         for box in ([], BOX):
             for folder, said in ((none, "This is not a git repository. Go to the project"), (self.repo / "other", "Do `git init`")):
-                words, how = self.room(box, f"cd {folder}; {AGENT} task as", capture_output=True)
+                words, how = self.room(box, f"cd {folder}; {AGENT} task", capture_output=True)
                 done = subprocess.run(words, **how, timeout=60)
                 self.assertNotIn("has ended", done.stdout + done.stderr, f"{box} {folder}")
                 if folder == none:
@@ -155,8 +153,8 @@ class Sandboxed(TaskCase):
                 name = f"{number}{restarted:d}"
                 go, own, daemon = (self.base / f"{each}{name}" for each in ("go", "own", "daemon"))
                 # By the room's own door, which is gone with it, and past that, to the daemon.
-                left = (f"while [ ! -e {go} ]; do sleep 0.05; done; {AGENT} task add own --as small > {own} 2>&1; "
-                        f"env -u AGENT_ROOM {AGENT} task add daemon --as small > {daemon}.part 2>&1; mv {daemon}.part {daemon}")
+                left = (f"while [ ! -e {go} ]; do sleep 0.05; done; {AGENT} task add own --new Box > {own} 2>&1; "
+                        f"env -u AGENT_ROOM {AGENT} task add daemon --new Box > {daemon}.part 2>&1; mv {daemon}.part {daemon}")
                 words, how = self.room(box, f"(setsid sh -c '{left}' > /dev/null 2>&1 < /dev/null &)", capture_output=True)
                 done = subprocess.run(words, **how, timeout=60)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -166,7 +164,7 @@ class Sandboxed(TaskCase):
                 self.until(daemon.exists)
                 for said in (own, daemon):
                     self.assertIn("has ended", said.read_text(), f"{box} restarted={restarted} {said.name}")
-        self.assertFalse((self.repo / ".git/agent/tasks.json").exists())  # Nothing was added.
+        self.assertEqual(self.book()["tasks"], [])  # Nothing was added.
 
 
 if __name__ == "__main__":

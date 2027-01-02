@@ -6,9 +6,8 @@
 //!   agent room only GITDIR COMMAND              a proof or a check
 //!
 //! `run` is the process that the app started. It moves into the room itself, and under it a keeper takes the last step
-//! (a user namespace that cannot undo the mounts, Landlock) and runs the shell. The daemon watches it and runs its
-//! `agent task`. A daemon that dies changes nothing about the walls or the exit code: `run` watches itself until there
-//! is a daemon again. Where no daemon can be, `run` stays outside and does the daemon's part for its one command.
+//! (a user namespace that cannot undo the mounts, Landlock) and runs the shell. The daemon knows it and runs its
+//! `agent task`. A daemon that dies changes nothing about the walls or the exit code: `run` looks for the next one. Where no daemon can be, `run` stays outside and does the daemon's part for its one command.
 
 mod door;
 mod left;
@@ -20,15 +19,11 @@ mod runner;
 mod settings;
 mod supervisor;
 mod walls;
-mod watch;
 mod who;
-mod words;
 
 pub use door::{ASKER, GONE, door, serve_task};
 pub use left::end_left;
 pub use processes::all_below;
 pub use runner::{forget, main};
 pub use walls::{NOTES, throwaway, walls, walls_file, walls_missed};
-pub use watch::Watched;
-pub use who::{walled, below_this, made_a_room, registered, room_of};
-pub use words::plain;
+pub use who::{walled, below_this, made_a_room, registers, room_of};

@@ -22,7 +22,7 @@ class Disk(TaskCase):
         self.write(".gitignore", "target/\nnotes.env\n")
         self.git("add", ".")
         self.git("commit", "-qm", "ignore")
-        self.task("add", "Change a", "Change b")
+        self.new("Change a", "Change b")
         self.slot = self.begin()
         self.slots = self.slot.parent
 
@@ -70,16 +70,14 @@ class Disk(TaskCase):
     def sweep(self, limit=None, **env):
         """`limit` in bytes, as a tenth of a disk. Without it the project's own `cache_gb` = 0 counts."""
         if limit is None:
-            (self.repo / ".agent.toml").write_text(f'check = "{self.check}"\ncache_gb = 0\n')
+            (self.repo / ".agent.toml").write_text(f'check = ""\ncache_gb = 0\n')
         else:
             env["AGENT_TEST_DISK"] = f"{limit * 10},{limit * 10}"
         self.env.update(env)
         self.call([AGENT, "__disk"], None, None, 0)
 
     def finish(self):
-        self.write("a.txt", "x\n", self.slot)
-        if "will not land" in self.task("done", "1", "x", cwd=self.slot, who="w1", code=None):
-            self.task("done", "1", cwd=self.slot, who="w1")
+        self.land(text="x\n")
 
     def test_a_limit_holds_during_a_long_task(self):
         old, new, warm = self.build()
@@ -194,7 +192,7 @@ class Disk(TaskCase):
         cloned = self.big("target/cloned/work", 0.1)
         settings = self.big("notes.env", 0.001)
         kept = self.big("kept-7/notes", 2, cwd=self.slots)
-        self.book(lambda book: book["tasks"][1].update(sent_back="See target/evidence-1/numbers.txt and named-alone.txt."))
+        self.task("tell", "2", "See target/evidence-1/numbers.txt and named-alone.txt.", who="lead")
         self.finish()
         self.sweep()
         self.assertFalse((self.slot / "target/debug/build/pkg" / NEW / "out/lib").exists())
@@ -227,11 +225,11 @@ class Disk(TaskCase):
         self.sweep(1000 * MB)
         self.assertEqual([dead.exists(), live.exists(), stale.exists(), fresh.exists()], [False, True, False, True])
 
-    def test_the_daemons_look_starts_it(self):
+    def test_a_new_copy_starts_it(self):
         old, _, _ = self.build()
         (self.repo / ".agent.toml").write_text('check = ""\ncache_gb = 0\n')
         self.env["AGENT_TEST_EVERY"] = "1"
-        self.call([AGENT, "__watch"], None, None, None)
+        self.begin(2, "w2")
         self.until(lambda: not old.exists())
 
     def test_the_ten_that_setup_once_wrote_is_no_limit(self):
@@ -309,7 +307,7 @@ class Cargo(TaskCase):
         self.git("commit", "-qm", "workspace")
         for version, env in toolchains().items():
             with self.subTest(version):
-                self.task("add", f"Change {version}")
+                self.new(f"Change {version}")
                 key = self.book()["tasks"][-1]["id"]
                 self.slot = self.begin(key, f"w{key}")
                 shutil.rmtree(self.slot / "target", ignore_errors=True)
@@ -329,7 +327,7 @@ class Cargo(TaskCase):
                 wanted, old = self.units(fresh), first - self.units(fresh)
                 self.assertGreater(len(old), 10)
                 self.assertLess(wanted, self.units(self.slot / "target"))
-                (self.repo / ".agent.toml").write_text(f'check = "{self.check}"\nworkers = 2\ncache_gb = 0\n')
+                (self.repo / ".agent.toml").write_text(f'check = ""\nworkers = 2\ncache_gb = 0\n')
                 self.call([AGENT, "__disk"], None, None, 0)
                 self.assertEqual(self.units(self.slot / "target"), wanted)
                 for words in COMMANDS:
@@ -354,7 +352,7 @@ class Temporary(TaskCase):
         return Path((self.repo.parent / app).read_text())
 
     def test_they_go_with_the_task_for_each(self):
-        self.task("add", "Change a")
+        self.new("Change a")
         slot = self.begin()
         made = {app: self.temporary(app, slot) for app in PROVIDERS}
         lead = self.temporary(PROVIDERS[0], self.repo)
@@ -363,8 +361,7 @@ class Temporary(TaskCase):
             self.assertTrue(file.parent.name.endswith("-1"), file)
         self.assertTrue(lead.parent.name.endswith("-other"), lead)
         self.assertLess(len(str(lead.parent)) - len(self.env["AGENT_TEST_TMP"]), 40)  # A socket's path holds about 100.
-        self.write("a.txt", "x\n", slot)
-        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.land(text="x\n")
         self.assertFalse(any(file.exists() for file in made.values()))
         self.assertTrue(lead.exists())
 
@@ -372,10 +369,9 @@ class Temporary(TaskCase):
         seen = self.repo.parent / "seen"
         self.write("check.sh", f"printf %s \"$TMPDIR\" > {shlex.quote(str(seen))}\n")
         self.git("commit", "-qam", "check")
-        self.task("add", "Change a")
+        self.new("Change a")
         slot = self.begin()
-        self.write("a.txt", "x\n", slot)
-        self.task("done", "1", "x", cwd=slot, who="w1")
+        self.land(text="x\n")
         self.assertRegex(Path(seen.read_text()).name, r"-c\d+$")
 
 

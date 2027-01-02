@@ -1,4 +1,4 @@
-//! The process that the app started, while its command runs: it watches, serves and ends it.
+//! The process that the app started, while its command runs: it serves and ends it.
 
 use crate::client::{self};
 use crate::{daemon, sys};
@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use super::door::serve_task;
 use super::processes::{all_below, kill_below, signal};
 use super::runner::exit_code;
-use super::watch::{LOOK, Watched};
+
+/// How long after a daemon has gone the next one is looked for, and again.
+const SEEK: Duration = Duration::from_secs(1);
 
 /// One `agent task` that `run` serves itself, where there is no daemon.
 pub(super) struct Served {
@@ -30,9 +32,9 @@ pub(super) struct Room {
     pub(super) logs: Option<File>,
     pub(super) note: CString,
     pub(super) paused: PathBuf,
-    /// Its own look, while no daemon looks for it.
-    pub(super) watched: Watched,
-    pub(super) own_watch: bool,
+    pub(super) slots: PathBuf,
+    /// When to look for the next daemon, once the one that knew this room has gone.
+    pub(super) seeks: Option<Instant>,
     pub(super) daemon: Option<UnixStream>,
     /// Whether this process is in the room itself: then all below it belongs to the room.
     pub(super) inside: bool,
@@ -40,9 +42,9 @@ pub(super) struct Room {
     pub(super) served: Vec<Served>,
 }
 
-/// Tells the daemon to watch this process's room.
-pub(super) fn register(watched: &Watched, gitdir: &Path, stream: UnixStream) -> Option<UnixStream> {
-    let args = [b"room".to_vec(), b"watch".to_vec(), gitdir.as_os_str().as_bytes().to_vec(), watched.slots.as_os_str().as_bytes().to_vec()];
+/// Tells the daemon of this process's room.
+pub(super) fn register(gitdir: &Path, slots: &Path, stream: UnixStream) -> Option<UnixStream> {
+    let args = [b"room".to_vec(), b"watch".to_vec(), gitdir.as_os_str().as_bytes().to_vec(), slots.as_os_str().as_bytes().to_vec()];
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     client::tell(&stream, &args).ok()?;
     let mut said = [0];
@@ -84,34 +86,21 @@ impl Room {
         std::process::exit(code);
     }
 
-    /// What the daemon said of this room. Its end alone means that it is gone: then this process looks itself.
+    /// The daemon says nothing of a room: its end means that it is gone.
     fn hear_daemon(&mut self) {
         let Some(mut daemon) = self.daemon.as_ref() else { return };
-        let mut why = Vec::new();
         let _ = daemon.set_nonblocking(true);
-        let ended = daemon.read_to_end(&mut why);
-        if !why.is_empty() {
-            let why = String::from_utf8_lossy(&why).into_owned();
-            self.end(&why, 2);
-        }
-        if ended.is_ok() || ended.is_err_and(|error| error.kind() != io::ErrorKind::WouldBlock) {
+        if !daemon.read(&mut [0; 64]).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock) {
             self.daemon = None;
-            self.own_watch = true;
-            self.watched.at = Instant::now() + LOOK;
+            self.seeks = Some(Instant::now() + SEEK);
         }
     }
 
-    fn look(&mut self, gitdir: &Path) {
-        self.watched.at = Instant::now() + LOOK;
-        if let Some(why) = self.watched.whole_check() {
-            self.end(&why, 2);
-        }
-        // A new daemon may be there by now: started by whoever asked next, as nothing born in a room is one.
-        if self.door.is_none() {
-            let again = client::folder().and_then(|folder| client::connect(&folder));
-            self.daemon = again.and_then(|stream| register(&self.watched, gitdir, stream));
-            self.own_watch = self.daemon.is_none();
-        }
+    /// A new daemon may be there by now: started by whoever asked next, as nothing born in a room is one.
+    fn seek(&mut self, gitdir: &Path) {
+        let again = client::folder().and_then(|folder| client::connect(&folder));
+        self.daemon = again.and_then(|stream| register(gitdir, &self.slots, stream));
+        self.seeks = self.daemon.is_none().then(|| Instant::now() + SEEK);
     }
 
     fn accept(&mut self) {
@@ -142,7 +131,7 @@ impl Room {
             let asking = self.served.iter().map(|each| each.conn.as_ref().map_or(-1, |conn| conn.as_raw_fd()));
             let fds: Vec<RawFd> = [signals.as_raw_fd(), daemon, listener].into_iter().chain(asking).collect();
             let mut waits: Vec<libc::pollfd> = fds.into_iter().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
-            let left = if self.own_watch { self.watched.at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1 } else { -1 };
+            let left = self.seeks.map_or(-1, |at| at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
             unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, left) };
             // It says nothing more: it has gone, so what it asked for stops too.
             for (each, wait) in self.served.iter_mut().zip(&waits[3..]) {
@@ -172,9 +161,7 @@ impl Room {
                     }
                     self.served.retain(|each| each.child != ended);
                     if ended == self.keeper {
-                        // The daemon says why before it kills, so that is read first.
-                        self.hear_daemon();
-                        // Killed from inside the room: what it ran must not go on unwatched.
+                        // Killed from inside the room: what it ran must not go on.
                         if libc::WIFSIGNALED(status) && self.inside {
                             kill_below(self.pid);
                         }
@@ -183,8 +170,8 @@ impl Room {
                     }
                 }
             }
-            if self.own_watch && Instant::now() >= self.watched.at {
-                self.look(gitdir);
+            if self.seeks.is_some_and(|at| at <= Instant::now()) {
+                self.seek(gitdir);
             }
         }
     }

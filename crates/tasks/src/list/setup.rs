@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::copies::unfinished;
 use super::repo::{git, git_file, git_fine, Config, Fields, Repo, CONFIG};
-use super::{stop, Args, Error, Result};
+use super::{stop, Error, Result};
 
 const CHECKS: [(&str, &str); 9] = [
     ("Cargo.toml", "cargo test --quiet --no-fail-fast"),
@@ -72,9 +72,9 @@ fn guess_check(root: &Path) -> String {
 }
 
 /// `agent task init`.
-pub fn init(repo: &Repo, args: &Args) -> Result<()> {
+pub fn init(repo: &Repo, shared: bool, main: Option<&str>) -> Result<()> {
     let caller = repo.caller;
-    if args.shared {
+    if shared {
         repo.change(|book| {
             book["shared"] = true.into();
             Ok(())
@@ -82,7 +82,7 @@ pub fn init(repo: &Repo, args: &Args) -> Result<()> {
         caller.say("Noted: all agents here have the same ID. Never let a worker judge its own work. Now run: agent task");
         return Ok(());
     }
-    let branch = args.main.as_deref().filter(|branch| !branch.is_empty());
+    let branch = main.filter(|branch| !branch.is_empty());
     let fresh;
     let mut repo = repo;
     if let Some(branch) = branch {
@@ -98,7 +98,7 @@ pub fn init(repo: &Repo, args: &Args) -> Result<()> {
             Ok(book
                 .list("tasks")
                 .iter()
-                .filter(|task| task.is("tries") && (task.is("see") || !matches!(task.str("state"), "judging" | "accepted" | "dropped")))
+                .filter(|task| task.is("tries") && !matches!(task.str("state"), "accepted" | "dropped"))
                 .map(|task| task.text("id"))
                 .collect::<Vec<_>>())
         })?;
@@ -137,22 +137,17 @@ pub fn init(repo: &Repo, args: &Args) -> Result<()> {
                 r#"# How agents work here. They start with: agent task
 # Must pass before work reaches {main}. Any command. {{files}} becomes the changed files, deleted ones too.
 check = {check}
-# quick = "COMMAND {{files}}": optional, under 60 s at `done`. Keeps fixes to changed files and reports new faults there.
 # again = "COMMAND {{problems}}": optional. Checks only these lines, one argument each.
 # For each line print it again if it still fails, or print "ok: LINE" if it passes.
-# Matching problem lines are style faults: `quick` sends new ones back at `done`, but they do not stop a landing. Set this only when your check goes on after style faults and still runs the tests.
+# Lines of the check that match this are style: they stop nothing.
 # style = "REGEX"
-# A larger check of everything. It runs once a day in the background, without an agent. What it finds becomes a task.
-daily = ""
 # Workers at the same time.
 workers = {workers}
 # A check or proof that takes longer is stopped.
 timeout_minutes = {timeout}
 # Folders edited straight in the main checkout, for content you watch live.
 direct = []
-# Folders and files that people see, such as models, pictures and styles. A change there needs pictures and the yes of two judges before it lands, whatever kind of task it is.
-seen = []
-# true: `done` only hands work in, and one builder in the background checks all that waits together. For checks that take minutes.
+# true: one check at a time, for checks that need the whole computer.
 queue = false
 # The most that the harness keeps on this computer, of all projects together, in GB: copies of the code with their builds,
 # scratch folders and temporary files. Without it: a tenth of the disk, at most 100, and less while the disk is nearly full.
@@ -165,7 +160,7 @@ queue = false
             ),
         )?;
         fs::write(repo.home.join("settings.toml"), fs::read(&file)?)?;
-        let has = if guess.is_empty() { "It has no check yet. A worker gets the task to find one, or in a new project the first code brings it.".into() } else { format!("Its check is `{guess}`.") };
+        let has = if guess.is_empty() { "It has no check yet: put the command that tests it in there.".into() } else { format!("Its check is `{guess}`.") };
         caller.say(format!("Wrote {}. {has}", file.display()));
         let open = git(caller, &["branch", "--show-current"], &repo.here)?;
         if open.is_empty() || &open == main {
@@ -185,8 +180,7 @@ queue = false
         save(repo, &root)?;
     }
     install_hook(repo, &root)?;
-    caller.say("Does the check build something? Then it uses the quick build, and the optimized one is for a release only.");
-    caller.say("Ready. Now run: agent task");
+      caller.say("Ready. Now run: agent task");
     Ok(())
 }
 

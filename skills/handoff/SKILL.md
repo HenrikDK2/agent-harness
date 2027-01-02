@@ -9,7 +9,7 @@ The user does nothing: no questions, no approval. Assume nothing about the proje
 
 ## 1. Write the message
 
-After this you know nothing of this conversation: the message must be all you need. Leave out what you can see for yourself, and every empty part. The project has a list, such as `agent task`? Say to run that first: it keeps tasks, wishes, goal and workers, so write only what it does not know.
+After this you know nothing of this conversation: the message must be all you need. Leave out what you can see for yourself, and every empty part. The project has a list, such as `agent task`? Say to run that first: it keeps wishes and workers, so write only what it does not know.
 
 - **You are**: the manager, or the one who builds it.
 - **Goal** and **how they want it**: in their words, also of a running `/goal`; every standing wish and correction, what made them angry and what to do instead.
@@ -23,7 +23,7 @@ Check that all of it is true now. No passwords or keys. Save nothing in the proj
 
 In T3 Code:
 
-1. Stop all that only waits or watches (`agent task wait`, logs). T3's agents (`delegate_task`) just keep working, however long. Agents and commands inside the app itself that still make something end with this context: let them end first.
+1. Stop all that only waits or watches (logs). T3's agents (`delegate_task`) just keep working, however long. Agents and commands inside the app itself that still make something end with this context: let them end first.
 2. `t3_thread_send` to this thread (`$T3CODE_THREAD_ID`) with `mode: "queue"` and `freshContext: true`.
 3. End your turn at once with one line. Start and change nothing more. No new thread, no archive, same model and effort.
 

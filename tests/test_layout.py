@@ -1,5 +1,5 @@
 """`agent layout`: faults in alignment and spacing are measured on screens that are drawn here, and what has no rows and
-columns is let be. Then the same beneath `proof`, at `done` and for the judge."""
+columns is let be."""
 
 import json
 import random
@@ -10,10 +10,9 @@ import unittest
 from pathlib import Path
 
 from draw_screen import Screen, page
-from task_case import AGENT, TaskCase
+from task_case import AGENT
 
 DRAW = Path(__file__).resolve().parent / "draw_screen.py"
-
 
 class Measured(unittest.TestCase):
     def setUp(self):
@@ -85,41 +84,6 @@ class Measured(unittest.TestCase):
     def test_what_is_no_picture(self):
         self.assertIn("screen0.png:", self.layout(b"not one", code=1))
         self.assertIn("agent layout PICTURE", self.layout(code=2))
-
-
-class Screens(TaskCase):
-    def draw(self, kind, *drawn):
-        self.task("add", "A page of prices", "--as", kind)
-        slot = self.begin()
-        self.write("a.txt", "drawn\n", slot)
-        # Nothing to draw before the work, or the picture after would be the one before.
-        proof = f"! grep -q drawn a.txt || {sys.executable} -B {DRAW} shot.png {' '.join(drawn)}; echo shot.png"
-        return slot, self.task("proof", "1", proof, cwd=slot, who="w1")
-
-    def test_a_screen_is_measured_refused_once_and_the_judge_sees_what_stayed(self):
-        slot, said = self.draw("screen", "header=24")
-        self.assertIn("Alignment and spacing, measured on your pictures; repair these:\n  1 header's left edge", said)
-        self.assertIn("Marked: ", said)
-        said = self.task("done", "1", "Drew it", cwd=slot, who="w1", code=1)
-        self.assertIn("Alignment and spacing are off, measured on your pictures:", said)
-        self.assertIn("header's right edge", said)
-        self.assertIn("Run the same `done` again", said)
-        self.task("done", "1", "Drew it", cwd=slot, who="w1")
-        said = self.task("judge", who="j")
-        self.assertIn("Measured, the worker left these:", said)
-        self.assertIn("header's left edge", said)
-        self.assertIn("Marked: ", said)
-
-    def test_a_screen_that_was_repaired_passes_at_once(self):
-        slot, said = self.draw("screen")
-        self.assertNotIn("Alignment and spacing", said)
-        self.task("done", "1", "Drew it", cwd=slot, who="w1")
-        self.assertNotIn("Measured", self.task("judge", who="j"))
-
-    def test_other_kinds_of_work_are_not_measured(self):
-        slot, said = self.draw("fix", "header=24")
-        self.assertNotIn("Alignment and spacing", said)
-        self.task("done", "1", "Fixed it", cwd=slot, who="w1")
 
 
 if __name__ == "__main__":

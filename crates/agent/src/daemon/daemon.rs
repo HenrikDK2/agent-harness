@@ -135,18 +135,6 @@ struct Daemon {
     apps: Apps,
     /// Set when the last app has ended; a request takes it away.
     deserted: bool,
-    /// What waits to be done in T3, each with its asker's environment, and the process that does the ones before.
-    titles: Vec<Titles>,
-    titling: Option<i32>,
-    /// When the noted leads are looked at next, with whose folders, and the process that looks now.
-    due: Option<Instant>,
-    leads: Vec<Vec<u8>>,
-    looking: Option<i32>,
-}
-
-struct Titles {
-    env: Vec<Vec<u8>>,
-    job: Vec<Vec<u8>>,
 }
 
 struct Conn {
@@ -156,10 +144,9 @@ struct Conn {
 
 enum State {
     Reading { bytes: Vec<u8>, files: Vec<File> },
-    /// `waits` is an `agent task wait`: it only waits, for minutes, and ends itself when its caller does.
-    Running { child: i32, gone: bool, waits: bool },
-    /// A closed room, watched for the whole check until its process ends.
-    Room(room::Watched),
+    Running { child: i32, gone: bool },
+    /// The process that made a closed room: what comes out of that room is known by it.
+    Room(i32),
 }
 
 struct Job {
@@ -348,18 +335,17 @@ impl Daemon {
             let (jobs, spare, busy, index) = (jobs.clone(), spare.clone(), busy.clone(), index.clone());
             std::thread::Builder::new().stack_size(1 << 20).spawn(move || work(jobs, spare, busy, index))?;
         }
-        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, started, installed, own, proof: client::proof_of("self"), conns: Vec::new(), jobs, busy, next: None, apps: Apps::default(), deserted: false, titles: Vec::new(), titling: None, due: crate::task::stuck::any().then(|| Instant::now() + crate::task::stuck::every()), leads: Vec::new(), looking: None }))
+        Ok(Some(Daemon { folder: options.folder, listener, lock, idle: options.idle, socket: found, program, started, installed, own, proof: client::proof_of("self"), conns: Vec::new(), jobs, busy, next: None, apps: Apps::default(), deserted: false }))
     }
 
     fn nothing_runs(&self) -> bool {
-        self.conns.is_empty() && self.titling.is_none() && self.looking.is_none() && self.busy.load(Ordering::Relaxed) == 0
+        self.conns.is_empty() && self.busy.load(Ordering::Relaxed) == 0
     }
 
-    /// Whether no request is under way. Rooms that are watched do not count: they look after themselves until they
-    /// find the next daemon, and with many agents there is always one. Nor do waits: what runs goes on when another
-    /// program takes this one's place, and answers by itself.
+    /// Whether no request is under way. Rooms do not count: they look after themselves until they
+    /// find the next daemon, and with many agents there is always one.
     fn free(&self) -> bool {
-        self.titling.is_none() && self.looking.is_none() && self.busy.load(Ordering::Relaxed) == 0 && self.conns.iter().all(|conn| matches!(conn.state, State::Room(_) | State::Running { waits: true, .. }))
+        self.busy.load(Ordering::Relaxed) == 0 && self.conns.iter().all(|conn| matches!(conn.state, State::Room(_)))
     }
 
     /// The program that is to serve from now on, or nothing while this one is it. The user's own daemon is the installed
@@ -391,12 +377,6 @@ impl Daemon {
         }
         let mut last = Instant::now();
         loop {
-            // The time counts from the end of the last thing that ran.
-            let open = self.conns.len();
-            self.look();
-            if self.conns.len() < open {
-                last = Instant::now();
-            }
             let mut waits = vec![self.listener.as_raw_fd(), signals.as_raw_fd(), watch];
             waits.extend(self.apps.waits());
             let base = waits.len();
@@ -408,23 +388,9 @@ impl Daemon {
             // It ends when nothing runs and nothing has come for a while: a short one when every app has ended.
             let stays = if self.deserted { AFTER_APPS.min(self.idle) } else { self.idle };
             let left = if self.nothing_runs() { stays.saturating_sub(last.elapsed()).as_millis() as i32 + 1 } else { -1 };
-            // While a lead is noted and an app is there, it stays to look.
-            let watching = self.due.is_some() && !self.deserted;
-            let left = if watching && self.nothing_runs() { -1 } else { left };
-            // Only rooms are looked at again and again.
-            let looks = self.conns.iter().filter_map(|conn| match &conn.state {
-                State::Room(room) => Some(room.at),
-                _ => None,
-            });
-            let left = looks.min().map_or(left, |at| at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
-            let next = self.due.map(|due| due.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
-            let left = next.map_or(left, |next| if left < 0 { next } else { left.min(next) });
             let count = unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, left) };
-            if count == 0 && self.nothing_runs() && !watching && last.elapsed() >= stays {
+            if count == 0 && self.nothing_runs() && last.elapsed() >= stays {
                 break;
-            }
-            if self.due.is_some_and(|due| due <= Instant::now()) {
-                self.look_at_leads();
             }
             if count <= 0 {
                 continue;
@@ -514,16 +480,6 @@ impl Daemon {
         identity(&self.program).is_some()
     }
 
-    /// Looks at each room that is due. One whose command this ended is taken out.
-    fn look(&mut self) {
-        for at in (0..self.conns.len()).rev() {
-            let Conn { stream, state: State::Room(room) } = &mut self.conns[at] else { continue };
-            if Instant::now() >= room.at && room.look(stream) {
-                self.conns.swap_remove(at);
-            }
-        }
-    }
-
     fn hear(&mut self, at: usize) {
         let conn = &mut self.conns[at];
         match &mut conn.state {
@@ -608,30 +564,6 @@ impl Daemon {
         }
         // Any other command runs only for a caller that is where this process is.
         let same = caller.like(&self.own) && caller.is.root == self.own.root && caller.still();
-        if request.args.first().is_some_and(|cmd| cmd == b"__leads") {
-            // A lead noted itself. Its folders are taken only from one that is where this process is.
-            let conn = self.conns.swap_remove(at);
-            if same {
-                self.leads = request.env;
-                self.due.get_or_insert_with(|| Instant::now() + crate::task::stuck::every());
-                answer(&conn.stream, &Out::default(), 0);
-            } else {
-                yourself(&conn.stream);
-            }
-            return;
-        }
-        if request.args.first().is_some_and(|cmd| cmd == b"__titles") {
-            // It starts programs outside all walls, as the caller's folders say: only for one that is where this process is.
-            let conn = self.conns.swap_remove(at);
-            if same {
-                self.titles.push(Titles { env: request.env, job: request.args[1..].to_vec() });
-                answer(&conn.stream, &Out::default(), 0);
-                self.name_threads();
-            } else {
-                yourself(&conn.stream);
-            }
-            return;
-        }
         let child = match same {
             true => match unsafe { libc::fork() } {
                 0 => stand_in(&self.conns[at].stream, request, files, caller.pid),
@@ -644,66 +576,11 @@ impl Daemon {
             self.conns.swap_remove(at);
         } else {
             unsafe { libc::setpgid(child, child) };
-            self.conns[at].state = State::Running { child, gone: false, waits: false };
+            self.conns[at].state = State::Running { child, gone: false };
         }
     }
 
-    /// One look at the noted leads, in a process of its own: it may wait for T3.
-    fn look_at_leads(&mut self) {
-        if self.looking.is_some() {
-            self.due = Some(Instant::now() + crate::task::stuck::every());
-            return;
-        }
-        self.due = None;
-        match unsafe { libc::fork() } {
-            0 => {
-                unsafe {
-                    libc::setpgid(0, 0);
-                    for number in [libc::SIGCHLD, libc::SIGTERM, libc::SIGPIPE, libc::SIGINT, libc::SIGHUP] {
-                        catch(number, libc::SIG_DFL);
-                    }
-                    libc::close(self.listener.as_raw_fd());
-                    libc::close(self.lock.as_raw_fd());
-                }
-                // With no lead heard of yet, as just after a start, its own folders serve.
-                if !self.leads.is_empty() {
-                    take_environment(&self.leads);
-                }
-                let stays = crate::task::Caller::own().is_ok_and(|caller| crate::task::stuck::look(&caller));
-                unsafe { libc::_exit(if stays { 3 } else { 0 }) }
-            }
-            child if child > 0 => self.looking = Some(child),
-            _ => {}
-        }
-    }
-
-    /// All that waits for T3 goes to one process, so one sign-in does for all of it. The next one starts when it ends.
-    fn name_threads(&mut self) {
-        if self.titling.is_some() || self.titles.is_empty() {
-            return;
-        }
-        let waiting = std::mem::take(&mut self.titles);
-        match unsafe { libc::fork() } {
-            0 => {
-                unsafe {
-                    libc::setpgid(0, 0);
-                    for number in [libc::SIGCHLD, libc::SIGTERM, libc::SIGPIPE, libc::SIGINT, libc::SIGHUP] {
-                        catch(number, libc::SIG_DFL);
-                    }
-                    // A daemon that ends before this is done leaves its place free.
-                    libc::close(self.listener.as_raw_fd());
-                    libc::close(self.lock.as_raw_fd());
-                }
-                take_environment(waiting.first().map_or(&[][..], |first| &first.env));
-                crate::task::titles::run(&waiting.into_iter().map(|each| each.job).collect::<Vec<_>>());
-                unsafe { libc::_exit(0) }
-            }
-            child if child > 0 => self.titling = Some(child),
-            _ => {}
-        }
-    }
-
-    /// What concerns closed rooms: one asks to be watched, or `agent task` comes out of one. False for anything else.
+    /// What concerns closed rooms: one makes itself known, or `agent task` comes out of one. False for anything else.
     fn door(&mut self, at: usize, request: &Request, caller: &Caller, files: &[File]) -> bool {
         let watch = request.args.first().is_some_and(|word| word == b"room") && request.args.get(1).is_some_and(|word| word == b"watch");
         if !watch && request.args.first().is_none_or(|word| word != b"task" && (word != b"usage" || request.args.len() < 2)) {
@@ -712,8 +589,8 @@ impl Daemon {
         let pid = caller.pid;
         if watch {
             // From before it went into its room, or again from in there.
-            match room::registered(pid, &request.args).filter(|_| (caller.like(&self.own) || room::made_a_room(pid)) && caller.still()) {
-                Some(found) if (&self.conns[at].stream).write_all(b"R").is_ok() => self.conns[at].state = State::Room(found),
+            match room::registers(&request.args) && (caller.like(&self.own) || room::made_a_room(pid)) && caller.still() {
+                true if (&self.conns[at].stream).write_all(b"R").is_ok() => self.conns[at].state = State::Room(pid),
                 _ => {
                     yourself(&self.conns[at].stream);
                     self.conns.swap_remove(at);
@@ -722,7 +599,7 @@ impl Daemon {
             return true;
         }
         let rooms: Vec<i32> = self.conns.iter().filter_map(|conn| match &conn.state {
-            State::Room(room) => Some(room.pid),
+            State::Room(room) => Some(*room),
             _ => None,
         }).collect();
         let child = match room::room_of(pid, &rooms).filter(|_| caller.still()) {
@@ -734,7 +611,7 @@ impl Daemon {
         };
         if child > 0 {
             unsafe { libc::setpgid(child, child) };
-            self.conns[at].state = State::Running { child, gone: false, waits: request.args.get(1).is_some_and(|word| word == b"wait") };
+            self.conns[at].state = State::Running { child, gone: false };
             return true;
         }
         // A proof or a check of a task that runs here is behind walls too, has no door, and runs it itself. So does a
@@ -783,18 +660,6 @@ impl Daemon {
             let ended = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
             if ended <= 0 {
                 return;
-            }
-            if self.titling == Some(ended) {
-                self.titling = None;
-                self.name_threads();
-                continue;
-            }
-            if self.looking == Some(ended) {
-                self.looking = None;
-                if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 3 && self.due.is_none() {
-                    self.due = Some(Instant::now() + crate::task::stuck::every());
-                }
-                continue;
             }
             let Some(at) = self.conns.iter().position(|conn| matches!(conn.state, State::Running { child, .. } if child == ended)) else { continue };
             // One that ended by itself has given its answer. One that was ended by a signal could not.

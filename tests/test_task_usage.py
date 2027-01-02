@@ -13,9 +13,9 @@ DAY = 86400
 class Usage(TaskCase):
     def setUp(self):
         super().setUp()
-        self.home = self.repo.parent
-        for app in (".claude", ".gemini/config"):  # Only guarded apps get workers.
-            self.write(f"{app}/{'settings' if app == '.claude' else 'hooks'}.json", '{"hooks": "agent harness guard"}', self.home)
+        (self.home / ".gemini/antigravity-cli/x").unlink()
+        (self.home / ".gemini/antigravity-cli").rmdir()  # Or the real one here would be asked.
+        (self.home / ".claude.json").unlink()
 
     def weeks(self, **each):
         """NAME=(percent of the week left, seconds until it ends or None[, percent of the 5 hours left])."""
@@ -42,21 +42,6 @@ class Usage(TaskCase):
         self.weeks(Claude=(80, 3600, 9), Google=(30, None, 50))
         self.assertIn("Use Google. Left of the week: Google 30% (score 0.30); Claude 80%, 9% of its 5 hours, ends in 1h", self.usage())
 
-    def test_a_score_near_the_best_may_go_on_but_not_past_an_end_within_a_day(self):
-        def start(key, who, code=0):
-            self.write(f".claude/projects/app/{who}-0000-0000.jsonl", '{"model":"claude-sonnet-5-6"}', self.home)
-            self.env["CLAUDE_CODE_SESSION_ID"] = f"{who}-0000-0000"
-            return self.task("start", key, who=who, code=code)
-        self.env.pop("CODEX_THREAD_ID", None)
-        self.task("add", "Change a", "Change b")
-        self.task(who="lead")
-        self.weeks(Claude=(80, 6 * DAY), Google=(50, 3 * DAY))  # 0.93 of 1.17
-        self.assertIn("again on Google", start("1", "w1", code=1))
-        self.weeks(Claude=(92, 6 * DAY), Google=(50, 3 * DAY))  # 1.07 of 1.17
-        start("1", "w1")
-        self.weeks(Claude=(80, 6 * DAY), Google=(2, 23 * 3600))  # 0.93, and Google only 0.15
-        self.assertIn("again on Google", start("2", "w2", code=1))
-
     def app(self, name, script):
         tools = self.home / "tools"
         self.write(name, f"#!/bin/sh\n{script}\n", tools)
@@ -67,8 +52,8 @@ class Usage(TaskCase):
     def test_start_does_not_wait_for_a_provider_that_is_slow_to_answer(self):
         self.write(".claude.json", "{}", self.home)
         self.app("claude", "touch asked; exec sleep 12")  # A slow computer: longer than an app waits for a command.
-        self.task("add", "Change a")
-        self.assertIn("TASK 1", self.task("start", "1", who="w1"))
+        self.new("Change a")
+        self.assertIn("Bundle 1", self.task("start", "1", who="w1"))
         self.assertFalse((self.home / "asked").exists())
 
     def asked(self):

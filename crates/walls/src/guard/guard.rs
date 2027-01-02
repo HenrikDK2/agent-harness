@@ -5,7 +5,7 @@
 //! refuses the call, so that no command runs without the walls.
 
 use crate::json::{self, Value};
-use crate::{rules, sys, waste};
+use crate::{rules, sys};
 use agent_base::provider::{Provider, ALL};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -13,15 +13,11 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-mod again;
-mod away;
 mod beside;
-mod codex_web;
 mod left_out;
 mod models;
 mod project;
 pub(crate) use project::settings_go;
-mod scout;
 mod shell;
 mod tools;
 
@@ -30,7 +26,13 @@ pub use models::typed;
 pub use project::real;
 use project::{caches, parent, paused, project_of, sha1};
 use shell::raw_reader;
-use tools::{new_screen, note_read, refuse};
+use tools::{note_read, refuse};
+
+/// With this every name of Codex's tool that starts a helper ends; the name of its group stands before it, such as
+/// `collaboration.spawn_agent`, written in ways that differ between versions.
+const SPAWN: &[u8] = b"spawn_agent";
+/// The longest that Claude lets a background command run: 30 minutes where nothing is said.
+const LONGEST: u64 = 7_200_000;
 
 const PAUSED: &str = "Paused. End your turn.";
 
@@ -39,7 +41,7 @@ fn starts_a_helper(input: &[u8]) -> bool {
     let closes = |at: usize| input.get(at) == Some(&b'"');
     ALL.iter().flat_map(|each| each.helper_tools()).any(|tool| {
         memchr::memmem::find_iter(input, tool.as_bytes()).any(|at| at > 0 && input[at - 1] == b'"' && closes(at + tool.len()))
-    }) || memchr::memmem::find_iter(input, codex_web::SPAWN).any(|at| closes(at + codex_web::SPAWN.len()))
+    }) || memchr::memmem::find_iter(input, SPAWN).any(|at| closes(at + SPAWN.len()))
 }
 
 /// The words that make the guard look. Most tool calls have none of them.
@@ -77,23 +79,22 @@ fn join(folder: &Path, name: &str) -> PathBuf {
 /// `agent harness guard` as the app calls it. It decides in its own process: asking the daemon costs more than it saves.
 pub fn run() -> i32 {
     let mut input = stdin();
-    if let Some(told) = again::started(&input).or_else(|| invocation(&input)) {
+    if starts_a_session(&input) {
+        return 0;
+    }
+    if let Some(told) = invocation(&input) {
         return told;
     }
-    if let Some(told) = scout::held(&input).or_else(|| scout::sent(&input)) {
-        return told;
+    if !needed(&input) {
+        return 0;
     }
-    again::before_a_call(&input);
-    let code = if needed(&input) {
-        input.push(b'\n');
-        decide(&input)
-    } else {
-        0
-    };
-    if code == 0 {
-        again::say();
-    }
-    code
+    input.push(b'\n');
+    decide(&input)
+}
+
+/// Settings of before still call this at the start of a session, where there is nothing to guard.
+fn starts_a_session(input: &[u8]) -> bool {
+    memchr::memmem::find(input, b"\"SessionStart\"").is_some() && json::parse(input).is_some_and(|said| said.get("hook_event_name").and_then(Value::str) == Some(b"SessionStart"))
 }
 
 /// The input without the line ends at its end and without NULs, as a shell takes it.
@@ -124,8 +125,6 @@ fn needed(input: &[u8]) -> bool {
         || starts_a_helper(input)
         || models::TOOLS.iter().any(|each| holds(each))
         || holds("systemd-run")
-        // The build tools: in a project without `agent task` too.
-        || ["cargo", "cmake", "meson", "ninja", "make", "zig build", "swift ", "dotnet ", "go ", "pytest", "py.test", "npm ", "pnpm ", "yarn "].iter().any(|each| holds(each))
         || roomed(input)
         // What is no longer JSON goes to the guard, which tells of it.
         || input.first().is_some_and(|&c| c != b'{')
@@ -188,9 +187,6 @@ fn invocation(input: &[u8]) -> Option<i32> {
     let mut answer = Value::Obj(Vec::new());
     if held {
         answer.set("terminationBehavior", Value::text("terminate"));
-    } else if let Some(told) = again::checkpoint(&said, &folder) {
-        let step = Value::object([("systemMessage", Value::object([("systemMessage", Value::text(told))]))]);
-        answer.set("injectSteps", Value::Arr(vec![step]));
     }
     say(1, &json::dump(&answer, false));
     Some(0)
@@ -214,8 +210,7 @@ fn project_folder(given: Option<&Value>) -> Option<PathBuf> {
 const PROJECT_FOLDER: &str = "CLAUDE_PROJECT_DIR";
 
 fn say(stream: i32, text: &[u8]) {
-    let with = if stream == 1 { again::with(text) } else { None };
-    let line = [with.as_deref().unwrap_or(text), b"\n"].concat();
+    let line = [text, b"\n"].concat();
     let _ = match stream {
         1 => std::io::stdout().write_all(&line).and_then(|()| std::io::stdout().flush()),
         _ => std::io::stderr().write_all(&line),
@@ -259,7 +254,7 @@ fn lines_read(what: &Value, input: &mut Value) {
 
 fn translate(said: Value) -> Option<Call> {
     let app = speaker(&said);
-    let Some(call) = said.get("toolCall").filter(|call| call.truthy()) else { return Some(Call { given: codex_web::named(said), app }) };
+    let Some(call) = said.get("toolCall").filter(|call| call.truthy()) else { return Some(Call { given: named(said), app }) };
     // Antigravity says the same in other words.
     let Value::Obj(_) = call else { return None };
     let none = Value::Obj(Vec::new());
@@ -314,6 +309,14 @@ fn translate(said: Value) -> Option<Call> {
         given.set("project_dir", Value::text(bytes(&folder)));
     }
     Some(Call { given, app })
+}
+
+/// The call with the name that the rules know. A tool of an MCP server is not Codex's own.
+fn named(mut given: Value) -> Value {
+    if given.get("tool_name").and_then(Value::str).is_some_and(|name| name.len() > SPAWN.len() && name.ends_with(SPAWN) && !name.starts_with(b"mcp__")) {
+        given.set("tool_name", Value::text(SPAWN));
+    }
+    given
 }
 
 fn deny(app: Provider, why: &[u8]) -> i32 {
@@ -414,9 +417,6 @@ fn judge(raw: &[u8]) -> Option<i32> {
             });
         }
     }
-    if let Some(why) = away::refuses(&given, app, !projects.is_empty()) {
-        return Some(deny(app, why.as_bytes()));
-    }
     if touches(raw) || starts_a_helper(raw) {
         if let Some(why) = refuse(&given) {
             return Some(deny(app, &why));
@@ -425,18 +425,8 @@ fn judge(raw: &[u8]) -> Option<i32> {
     if let Some(why) = beside::refuse(&given, &projects, &cwd) {
         return Some(deny(app, &why));
     }
-    if !projects.is_empty() {
-        if let Some(told) = new_screen(&given, &projects) {
-            return Some(say_screen(app, &told));
-        }
-    }
-    // In a cloud session a worker's start also gets a machine of its own: one answer with both changes.
-    let (verdict, note) = away::judge(&given, app, &cwd, models::judge(&given, app));
-    if let Some(verdict) = verdict {
-        return Some(swap(&given, app, verdict, note));
-    }
-    if let Some(note) = note {
-        return Some(say_screen(app, &note));
+    if let Some(verdict) = models::judge(&given, app) {
+        return Some(swap(&given, app, verdict));
     }
     let Some(command) = command else {
         // Only here, so a read that is refused does not count.
@@ -453,10 +443,7 @@ fn judge(raw: &[u8]) -> Option<i32> {
     if leaves_the_slice(&text) {
         return Some(deny(app, b"Not run: `systemd-run --user` would leave the limits that agents run under and weigh as much as the user's own programs. Add --slice-inherit: systemd-run --user --slice-inherit ..."));
     }
-    if projects.is_empty() {
-        return waste::unmanaged(&text, &cwd).map(|why| deny(app, why.as_bytes()));
-    }
-    if text.chars().all(is_space) {
+    if projects.is_empty() || text.chars().all(is_space) {
         return None;
     }
     // Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
@@ -496,21 +483,8 @@ fn judge(raw: &[u8]) -> Option<i32> {
     Some(wrap(&given, what, app, &projects, command, asks, ruled).unwrap_or_else(|| fault(app, "UnicodeError")))
 }
 
-/// Claude takes a word along with a call that goes on. The others get it as a refusal, which each of them reads, and
-/// write the file again.
-fn say_screen(app: Provider, told: &str) -> i32 {
-    match app {
-        Provider::Claude => {
-            let output = Value::object([("hookEventName", Value::text("PreToolUse")), ("additionalContext", Value::text(told))]);
-            say(1, &json::dump(&Value::object([("hookSpecificOutput", output)]), false));
-            0
-        }
-        Provider::Codex | Provider::Google => deny(app, format!("{told}\nThis write was not made: make it again.").as_bytes()),
-    }
-}
-
 /// The call with another model, or why it does not start.
-fn swap(given: &Value, app: Provider, verdict: models::Verdict, note: Option<String>) -> i32 {
+fn swap(given: &Value, app: Provider, verdict: models::Verdict) -> i32 {
     let new = match verdict {
         models::Verdict::Deny(why) => return deny(app, why.as_bytes()),
         models::Verdict::Swap(new) => new,
@@ -526,10 +500,7 @@ fn swap(given: &Value, app: Provider, verdict: models::Verdict, note: Option<Str
         // Its hook changes the call's arguments, each top one as a whole.
         Provider::Google => Value::object([("decision", Value::text("allow")), ("overwrite", new)]),
         Provider::Claude | Provider::Codex => {
-            let mut output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" })), ("updatedInput", new)]);
-            if let Some(note) = note {
-                output.set("additionalContext", Value::text(note));
-            }
+            let output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" })), ("updatedInput", new)]);
             Value::object([("hookSpecificOutput", output)])
         }
     };
@@ -575,7 +546,7 @@ fn note_blind(said: &Value) {
     }
 }
 
-/// For `problems::watch`: this app calls the guard, in this session too. A subagent of Codex has an ID of its own for its
+/// For `agent usage`: this app calls the guard, in this session too. A subagent of Codex has an ID of its own for its
 /// commands, while the hook gets its parent's as the session: its own is at the end of the name of its session file.
 fn note_seen(said: &Value, app: Provider) {
     let text = |key: &str| said.get(key).and_then(Value::str).and_then(|text| std::str::from_utf8(text).ok());
@@ -603,12 +574,9 @@ fn fault(app: Provider, kind: &str) -> i32 {
     faulted(app, kind, format!("{}:{}", at.file(), at.line()))
 }
 
-/// The user hears of it: where it happened and which kind, never the command.
+/// Where it happened and which kind, never the command.
 fn faulted(app: Provider, kind: &str, place: String) -> i32 {
-    if let Ok(caller) = crate::task::Caller::own() {
-        let _ = crate::task::problems::crashed(&caller, "agent harness guard", &[place, kind.into()]);
-    }
-    deny(app, format!("Not run: the harness's guard failed here ({kind}), and this project's commands run only behind its walls. Tell the user.").as_bytes())
+    deny(app, format!("Not run: the harness's guard failed here ({kind} at {place}), and this project's commands run only behind its walls. Tell the user.").as_bytes())
 }
 
 fn cache_folder() -> PathBuf {
@@ -684,7 +652,7 @@ fn wrap(given: &Value, what: &Value, app: Provider, projects: &[(PathBuf, PathBu
         // "allow" would answer for the user, so where Claude asks them it keeps asking.
         let mut updated = what.clone();
         updated.set("command", Value::text(new));
-        away::waits_long(given, app, command, &mut updated);
+        waits_long(app, command, &mut updated);
         let mut output = Value::object([("hookEventName", Value::text("PreToolUse")), ("permissionDecision", Value::text(if asks { "ask" } else { "allow" }))]);
         if let Some(why) = ruled {
             output.set("permissionDecisionReason", Value::text(why));
@@ -694,6 +662,28 @@ fn wrap(given: &Value, what: &Value, app: Provider, projects: &[(PathBuf, PathBu
     };
     say(1, &json::dump(&answer, false));
     Some(0)
+}
+
+/// Claude ends a background command after 30 minutes, while `done` may stand in line for a check: one of these that is
+/// there already stays as long as it may.
+fn waits_long(app: Provider, command: &[u8], new: &mut Value) {
+    let set = match new.get("timeout") {
+        Some(Value::Int(raw)) => raw.parse().unwrap_or(0),
+        _ => 0,
+    };
+    if app == Provider::Claude && set < LONGEST && new.get("run_in_background").is_some_and(Value::truthy) && std::str::from_utf8(command).is_ok_and(checks) {
+        new.set("timeout", Value::Int(LONGEST.to_string()));
+    }
+}
+
+/// Whether one of the commands in this one runs a project's check through `agent task`. Words in quotes are no call.
+fn checks(command: &str) -> bool {
+    let Ok((commands, _)) = rules::commands(command, 0) else { return false };
+    commands.iter().any(|words| {
+        let mut said = rules::without_wrappers(words).iter().map(|word| word.1.as_deref().unwrap_or(&word.0));
+        let program = said.next().unwrap_or_default().trim_matches(['\'', '"']);
+        program.rsplit('/').next() == Some("agent") && said.next() == Some("task") && matches!(said.next(), Some("done" | "pass" | "fail" | "land"))
+    })
 }
 
 /// What the app's shell runs, with this command that makes a room in it.

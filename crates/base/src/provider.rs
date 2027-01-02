@@ -159,8 +159,8 @@ impl Provider {
         match self {
             Claude => ("sonnet", "haiku", "opus"),
             Codex => ("sol", "luna", "astra"),
-            // agy's own guide: Neon the flagship, Helium the fast one, Carbon the frontier model.
-            Google => ("neon", "helium", "carbon"),
+            // agy's own guide: Helium the fast one, Neon the flagship. Carbon, the frontier model, is never picked.
+            Google => ("helium", "helium", "neon"),
         }
     }
 
@@ -169,7 +169,7 @@ impl Provider {
         match self {
             Claude => &["opus", "fable"],
             Codex => &["astra"],
-            Google => &["carbon"],
+            Google => &["neon", "carbon"],
         }
     }
 
@@ -178,17 +178,6 @@ impl Provider {
         match self {
             Claude => &["fable"],
             Codex | Google => &[],
-        }
-    }
-
-    /// What follows a model below the middle one that failed. Terra lies between Luna and Sol, so a `small` task that was
-    /// too hard for Luna goes there.
-    pub fn above(self, model: &str, small: bool) -> Option<&'static str> {
-        let (middle, little, _) = self.sizes();
-        match self {
-            Claude | Google => model.contains(little).then_some(middle),
-            Codex if model.contains(little) => Some(if small { "terra" } else { middle }),
-            Codex => model.contains("terra").then_some(middle),
         }
     }
 

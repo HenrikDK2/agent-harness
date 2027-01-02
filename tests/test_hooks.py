@@ -73,8 +73,8 @@ class Hooks(unittest.TestCase):
                                  input=json.dumps({"tool_name": tool, "tool_input": given, "session_id": session, "cwd": str(app)}))
             self.assertNotIn("Traceback", run.stderr)
             return run.stderr if run.returncode == 2 else ""
-        self.assertIn("You are the manager", guard("Write", "lead", file_path=str(app / "a.py")))
-        self.assertIn("in your copy", guard("Edit", file_path="a.py"))
+        self.assertIn("the user's own checkout", guard("Write", "lead", file_path=str(app / "a.py")))
+        self.assertIn("in your own copy", guard("Edit", file_path="a.py"))
         self.assertEqual(guard("Edit", file_path=str(self.home / "elsewhere.py")), "")
         # What git leaves out is nobody's work, what it tracks is, whatever the rules say.
         (app / ".gitignore").write_text("out/\n*.log\n!keep.log\n")
@@ -83,11 +83,11 @@ class Hooks(unittest.TestCase):
         for name in ("out/deep/a.py", "sub/a.log"):
             self.assertEqual(guard("Edit", file_path=name), "", name)
         for name in ("keep.log", "held.log", "out.py"):
-            self.assertIn("in your copy", guard("Edit", file_path=name), name)
+            self.assertIn("in your own copy", guard("Edit", file_path=name), name)
         for command in ("git stash drop", "git stash clear"):
             self.assertIn("saved work", guard("Bash", command=command), command)
-        task("add", "Fix the door", "--as", "small")
-        copy = next(Path(line.split()[-1]) for line in task("start", "1").splitlines() if "/agent-harness/" in line and Path(line.split()[-1]).is_dir())
+        task("add", "Fix the door", "--new", "Doors")
+        copy = Path(task("start", "1").split("cd ", 1)[1].split()[0])
         self.assertEqual(guard("Edit", file_path=str(copy / "a.py")), "")
         self.assertEqual(guard("Bash", command=f"git -C {copy} stash drop"), "")
 

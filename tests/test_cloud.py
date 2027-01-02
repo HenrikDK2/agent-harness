@@ -54,80 +54,9 @@ class Cloud(unittest.TestCase):
     def claude(self, folder, tool="Agent", **given):
         return self.guard(folder, {"session_id": "s", "tool_name": tool, "tool_input": given, "cwd": str(folder)})
 
-    def codex(self, folder, **given):
-        return self.guard(folder, {"session_id": "s", "turn_id": "t", "tool_name": "spawn_agent", "tool_input": given, "cwd": str(folder)})
-
-    def antigravity(self, folder, *entries, **args):
-        args = args or {"Subagents": [{"TypeName": "self", "Role": "r", **entry} for entry in entries]}
-        return self.guard(folder, {"toolCall": {"name": "invoke_subagent", "args": args}, "rootConversationId": "r", "conversationId": "r", "cwd": str(folder)})
-
-    def every_app(self, folder, prompt):
-        return [self.claude(folder, prompt=prompt), self.claude(folder, "Task", prompt=prompt), self.codex(folder, message=prompt),
-                self.codex(folder, items=[{"type": "text", "text": prompt}]), self.antigravity(folder, {"Prompt": prompt})]
-
-    def refused(self, *answers):
-        for answer in answers:
-            self.assertIn("`agent task`", answer)
-            self.assertEqual(len(answer.strip().splitlines()), 1, answer)
-
-    def test_a_fresh_clone_starts_no_helper_that_is_not_sent_to_agent_task(self):
-        app = self.project()
-        self.assertFalse((app / ".git/agent").exists())
-        for folder in (app, app / "sub"):
-            self.refused(*self.every_app(folder, "Review the change and say what is wrong."))
-        # One of several is enough.
-        self.refused(self.antigravity(app, {"Prompt": "Do what this prints: agent task judge"}, {"Prompt": "Fix the door."}))
-        self.assertEqual(self.every_app(app, f"Do what this prints: cd {app} && agent task start 1"), [""] * 5)
-        self.assertEqual(self.every_app(app, f"Do what this prints: cd {app} && /home/x/.local/bin/agent task judge"), [""] * 5)
-
-    def test_helpers_that_only_look_something_up_pass(self):
-        app = self.project()
-        for kind in ("Explore", "Plan", "claude-code-guide", "web-fetch"):
-            self.assertEqual(self.claude(app, prompt="Where is the door?", subagent_type=kind), "", kind)
-        self.assertEqual(self.codex(app, message="Where is the door?", agent_type="explorer"), "")
-        self.assertEqual(self.antigravity(app, {"Prompt": "Where is the door?", "TypeName": "research"}), "")
-        self.refused(self.claude(app, prompt="Fix the door.", subagent_type="general-purpose"),
-                     self.codex(app, message="Fix the door.", agent_type="worker"),
-                     self.antigravity(app, {"Prompt": "Where?", "TypeName": "research"}, {"Prompt": "Fix the door."}))
-
-    def test_a_call_in_a_form_nobody_knows_passes(self):
-        app = self.project()
-        self.assertEqual(self.claude(app, description="x"), "")
-        self.assertEqual(self.claude(app, prompt=["x y"]), "")
-        # Codex's newer form hands the hook what only its server can read.
-        self.assertEqual(self.codex(app, task_name="door", message="gAAAAA" + "BnZ3Vlc3Mt" * 10 + "=="), "")
-        self.assertEqual(self.codex(app, items=[{"type": "image"}]), "")
-        self.assertEqual(self.antigravity(app, Subagents='[{"Prompt": "a b"}]'), "")
-        self.assertEqual(self.antigravity(app, {"Task": "a b"}), "")
-        self.assertEqual(self.antigravity(app, Other="a b"), "")
-
-    def test_a_project_without_agent_toml_starts_what_it_likes(self):
-        self.assertEqual(self.every_app(self.project(settings=""), "Fix the door."), [""] * 5)
-        self.assertEqual(self.every_app(self.home, "Fix the door."), [""] * 5)
-
     def test_edits_in_a_fresh_clone_are_as_before(self):
         app = self.project()
         self.assertEqual(self.claude(app, "Edit", file_path=str(app / "sub/a.py")), "")
-
-    def test_what_agent_task_says_to_start_passes_and_a_workers_copy_is_as_before(self):
-        app = self.project()
-
-        def task(*args):
-            return self.run_in(app, AGENT, "task", *args, CLAUDE_CODE_SESSION_ID="lead")
-        task("init")
-        task("add", "Fix the door", "--as", "small")
-        said = task()
-        lines = re.findall(r"Do what this prints: (cd .*)", said)
-        self.assertTrue(lines, said)
-        for line in [*lines, f"cd {app} && agent task judge"]:
-            self.assertEqual(self.every_app(app, f"Do what this prints: {line}"), [""] * 5, line)
-        lead = re.search(r"let a lead split it.*", said)[0]
-        self.assertIn("agent task add", lead)
-        self.assertEqual(self.every_app(app, lead), [""] * 5)
-        self.refused(*self.every_app(app, "Fix the door."))
-        out = task("start", "1")
-        copy = next(Path(line.split()[-1]) for line in out.splitlines() if "/agent-harness/" in line and Path(line.split()[-1]).is_dir())
-        self.assertEqual(self.every_app(copy, "Fix the door."), [""] * 5)
 
     def test_hooks_name_the_whole_path_where_agent_is_not_on_path(self):
         (self.home / ".codex").mkdir()
@@ -150,18 +79,6 @@ class Cloud(unittest.TestCase):
             named = [each for each in (self.home / file).read_text().splitlines() if AGENT in each]
             self.assertEqual(len(named), 1, file)
             self.assertIn(RULES.strip(), (self.home / file).read_text(), file)
-
-    def test_a_helper_is_sent_only_by_the_words_of_their_own(self):
-        app = self.project()
-        for prompt in ("Review subagent tasks.", "Fix the agent tasks list.", "Read my-agent task.", "Refactor.", "修复门。请检查。", "The subagent' task.", "'/a b/agent' tasks"):
-            self.refused(*self.every_app(app, prompt))
-        for prompt in ("`agent task`", "Run agent task.", "先运行agent task。", "'/home/Pat Smith/.local/bin/agent' task judge", '"/a b/agent" task'):
-            self.assertEqual(self.every_app(app, prompt), [""] * 5, prompt)
-        # A long single word of base64 is what Codex's server seals, in whatever form: it cannot be read, so it passes.
-        self.assertEqual(self.codex(app, message="gAAAAA" + "Bn3_-x" * 20 + "=="), "")
-        self.assertEqual(self.codex(app, message="eyJhbGciOiJkaXIifQ." + "Qm9+/3_-x" * 12 + ".dGFn"), "")
-        for message in ("gAAAAABshort", "Refactor " * 30, "修复门。" * 40):
-            self.refused(self.codex(app, message=message))
 
     def hooks(self, program, *words, path=None):
         path = os.pathsep.join(each for each in os.environ["PATH"].split(os.pathsep) if not (Path(each) / "agent").exists()) if path is None else path

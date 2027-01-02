@@ -13,7 +13,9 @@ agent task init
 
 Then tell any agent:
 
-> Run `agent task` and do what it prints. I want ...
+> I want ...
+
+Small things it does itself, in a copy of the code. Bigger ones it puts together in bundles of up to about ten wishes: one worker does a bundle, the project's check runs, and another provider looks at it once. What is broken goes back, up to three tries with a stronger worker each time. Then it asks you.
 
 In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, "Claude worker", which gives workers fewer tools and so starts them with fewer tokens. It is added once: switch it off or delete it there, and it stays that way.
 
@@ -21,13 +23,11 @@ In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, 
 
 1. Set the machine up with `curl -fsSL https://raw.githubusercontent.com/HenrikDK2/agent-harness/main/cloud-setup.sh | sh`
 2. Once, run `agent task init` in the project and commit `.agent.toml`: a cloud clone has only what is committed.
-3. Tell the agent: "Run `agent task` and do what it prints. I want ..."
+3. Tell the agent what you want.
 
 On such a machine nothing caps the workers: not `workers`, its memory or its load. Commands run without a question each, except in plan mode and where your own rules ask.
 
-In a Claude cloud session each worker gets a machine of its own. A task goes there and back over branches `claude/agent-task-...` on origin, which are deleted once it is done. Its words, your settings and its pictures are encrypted there; the code and commit messages are as public as the project. In the clouds of Codex and Google, workers share the lead's machine.
-
-Where the app runs hooks, a helper that is not sent to `agent task` is refused. Where it runs none, only the words of the rules hold the agent to it.
+Workers share the machine of the agent that leads.
 
 ## To stop using it in a project
 
@@ -51,9 +51,8 @@ agent usage off Google # an app does not work, or is not to be used: leave it ou
 ## Where things are
 
 - `crates/`: the `agent` program, in Rust. `tests/build` puts it at `bin/agent`.
-- `workflows/`: how each kind of work is done and checked. Edit a file to change it.
 - `skills/`: help for things that come back often.
-- `tests/`: the tests, and the script that makes a change live.
+- `tests/`: the tests, few and fast (`tests/parallel.py` holds them to that), and the script that makes a change live.
 
 ## Making a change live
 

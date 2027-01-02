@@ -19,11 +19,8 @@ pub fn unlimited(caller: &Caller) -> bool {
     caller.home().join(".local/state/agent-harness/throwaway").exists()
 }
 
-/// See `Repo::known`.
-const KNOWN: &str = "known.json";
-
 /// One held lock. It ends when this is dropped.
-pub struct Lock(File);
+pub struct Lock(#[allow(dead_code)] File);
 
 pub struct Repo<'c> {
     pub caller: &'c Caller,
@@ -284,30 +281,6 @@ impl<'c> Repo<'c> {
         self.lock(name, "in use", None).is_ok()
     }
 
-    /// Whether this file is something to look at, by the project's own list.
-    pub fn people_see(&self, name: &str) -> bool {
-        let name = format!("{name}/");
-    self.config().seen.iter().any(|each| name.starts_with(&format!("{}/", each.trim_end_matches('/'))))
-    }
-
-    pub fn finishing(&self, task: &Value) -> bool {
-        task.str("state") == "running" && !self.is_free(&format!("finish-{}", task.text("slot")))
-    }
-
-    /// How many more workers may start now. The list offers by this and `start` refuses by it, so a copy that is only
-    /// kept, or a check left running in one, takes no worker's place.
-    pub fn free_places(&self, book: &Value) -> usize {
-        if unlimited(self.caller) {
-            return usize::MAX;
-        }
-        // A worker that waits for a verdict keeps its place: it goes on soon, and no more than these may work at once.
-        // One on another machine takes no place here.
-        let works = |task: &&Value| task.str("state") == "running" && !crate::wrap::away::is_away(task) && !self.finishing(task) || task.str("state") == "judging" && crate::start::awaited(self, task);
-        let at_work = book.list("tasks").iter().filter(works).count();
-        (self.config().workers - at_work as i64).max(0) as usize
-    }
-
-    /// Python's `with repo.book() as book:`. Lock, read once, run, and when it worked and something changed,
     /// write once, on disk before this returns. After an error nothing is saved. Say nothing to the caller inside.
     /// It does not nest (that is a fault, not a deadlock): pass `book` down instead.
     pub fn change<T>(&self, what: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
@@ -355,27 +328,7 @@ impl<'c> Repo<'c> {
         stop(format!("The list of tasks cannot be read. Tell the user. To begin a new list, they move these away: {}", names.join(" ")))
     }
 
-    /// What main was last seen to fail with: a file of its own, as it is long and only a check needs it. Lists of older
-    /// versions held it, so theirs is read until the file is written.
-    pub fn known(&self, book: &Value) -> Value {
-        let held = fs::read(self.home.join(KNOWN)).ok().and_then(|text| serde_json::from_slice(&text).ok());
-        held.or_else(|| book.get("known").cloned()).unwrap_or_else(|| json!({}))
-    }
-
-    /// Only with the list locked.
-    pub fn note_known(&self, known: &Value) -> Result<()> {
-        let fresh = self.home.join(KNOWN).with_extension("new");
-        fs::write(&fresh, list_bytes(known)?)?;
-        fs::rename(fresh, self.home.join(KNOWN))?;
-        Ok(())
-    }
-
     fn save(&self, book: &mut Value) -> Result<()> {
-        if let Some(old) = book.as_object_mut().and_then(|book| book.shift_remove("known")) {
-            if !self.home.join(KNOWN).exists() {
-                self.note_known(&old)?;
-            }
-        }
         if let Some(events) = book.get_mut("events").and_then(Value::as_array_mut) {
             events.drain(..events.len().saturating_sub(1000));
         }

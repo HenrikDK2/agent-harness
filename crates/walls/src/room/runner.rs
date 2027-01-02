@@ -19,7 +19,6 @@ use super::places::{own_caches, own_upper, path_of, slots, temporary_of, words_o
 use super::processes::{kill_below, stat};
 use super::supervisor::{Room, own_door, register};
 use super::walls::{Screen, cover, no_screen, or_refuse, remove_own, seal, tell_lost, walls};
-use super::watch::Watched;
 
 pub(super) fn exit_code(status: libc::c_int) -> i32 {
     if libc::WIFSIGNALED(status) {
@@ -197,14 +196,13 @@ fn run(args: &[Vec<u8>]) -> i32 {
     }
 
     let slots = slots(gitdir, &own_caches());
-    let watched = Watched::new(pid, gitdir, slots.clone());
     let here = std::env::current_dir().unwrap_or_default();
     if walls && crate::guard::settings_go(gitdir, &slots, asked.agent, &here) {
         // The temporary folders are made first: its parts go in there.
         asked.own = tmp::make(&temporary_of(&slots, &here)).then(|| own_upper(&slots, pid));
     }
-    // Without walls the daemon may stand outside what shuts the caller in, so the room serves and watches its command itself.
-    let daemon = walls.then(client::reach).flatten().and_then(|stream| register(&watched, gitdir, stream));
+    // Without walls the daemon may stand outside what shuts the caller in, so the room serves its command itself.
+    let daemon = walls.then(client::reach).flatten().and_then(|stream| register(gitdir, &slots, stream));
     let inside = daemon.is_some();
     let door = if inside { None } else { own_door() };
     let mut room = Room {
@@ -213,8 +211,8 @@ fn run(args: &[Vec<u8>]) -> i32 {
         logs,
         note,
         paused: slots.join("paused"),
-        own_watch: !inside,
-        watched,
+        slots: slots.clone(),
+        seeks: None,
         daemon,
         inside,
         door,
@@ -245,9 +243,6 @@ fn run(args: &[Vec<u8>]) -> i32 {
         or_refuse(Err(failed("fork")));
     }
     drop(says);
-    if !room.inside {
-        room.watched.top = room.keeper;
-    }
     let code = room.wait(&signals, gitdir);
     // The keeper has ended, so what it said is all there. Nothing else holds the other end.
     let mut said = String::new();

@@ -194,13 +194,7 @@ fn in_turns(text: &[u8], turn_id: Option<&Value>) -> Option<bool> {
 pub fn note_codex_asks(asks: bool, unread: bool, cache: &Path) {
     let note = cache.join("codex-asks");
     if !asks {
-        // It works inside the walls again, so if it asks another time, the user hears of it again.
-        if fs::remove_file(note).is_ok() {
-            if let Ok(caller) = crate::task::Caller::own() {
-                let _ = crate::task::problems::forget(&caller, "codex-asks");
-                let _ = crate::task::problems::forget(&caller, "codex-unread");
-            }
-        }
+        let _ = fs::remove_file(note);
         return;
     }
     let _ = fs::create_dir_all(cache);

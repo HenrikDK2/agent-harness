@@ -1,10 +1,9 @@
 //! The folder of a copy: made ready, tidied and set apart.
 
-use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use crate::repo::{decode, git, git_file, git_fine, names, now, path as named, text, Fields, Repo};
+use std::path::Path;
+use crate::repo::{decode, git, git_file, git_fine, names, now, path as named, text, Repo};
 use crate::{Caller, Error, Result};
 use super::*;
 use super::disk;
@@ -65,6 +64,8 @@ pub(super) fn set_aside(caller: &Caller, path: &Path) -> Result<String> {
 /// A clean copy at `revision`. Ignored files such as build caches stay, which keeps builds fast.
 pub fn prepare(repo: &Repo, path: &Path, revision: &str, keep: bool) -> Result<()> {
     let caller = repo.caller;
+    // The limit is kept apart, so that a copy is handed out without a walk over it.
+    disk::look(caller);
     if path.join(".git").exists() {
         let cleaned = (|| {
             tidy(caller, path)?;
@@ -76,8 +77,6 @@ pub fn prepare(repo: &Repo, path: &Path, revision: &str, keep: bool) -> Result<(
             let force: &[&str] = if keep { &[] } else { &["--force"] };
             git(caller, &[&["checkout", "-q"], force, &["--detach", revision]].concat(), path)?;
             fresh_submodules(repo, path, false)?;
-            // The limit is kept apart, so that a copy is handed out without a walk over it.
-            disk::look(caller);
             Ok(())
         })();
         match cleaned {
@@ -105,78 +104,4 @@ pub fn remove(file: &Path) {
     } else {
         let _ = fs::remove_file(file);
     }
-}
-
-/// `shutil.move`: also from one disk to another, and nothing is removed before all of it is there.
-fn relocate(source: &Path, target: &Path) -> Result<()> {
-    let mut target = target.to_path_buf();
-    if target.is_dir() {
-        target = target.join(source.file_name().unwrap_or_default());
-        if target.exists() {
-            return Err(Error::Fault(format!("Destination path '{}' already exists", target.display())));
-        }
-    }
-    if fs::rename(source, &target).is_ok() {
-        return Ok(());
-    }
-    copy_all(source, &target)?;
-    if source.is_dir() && !source.is_symlink() {
-        fs::remove_dir_all(source)?;
-    } else {
-        fs::remove_file(source)?;
-    }
-    Ok(())
-}
-
-/// Links as links, files with their mode and time.
-fn copy_all(source: &Path, target: &Path) -> Result<()> {
-    let about = fs::symlink_metadata(source)?;
-    if about.is_symlink() {
-        std::os::unix::fs::symlink(fs::read_link(source)?, target)?;
-    } else if about.is_dir() {
-        fs::create_dir(target)?;
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
-            copy_all(&entry.path(), &target.join(entry.file_name()))?;
-        }
-        fs::set_permissions(target, about.permissions())?;
-    } else if about.is_file() {
-        fs::copy(source, target)?;
-        // A file that may not be written keeps the time of now.
-        if let Ok(file) = fs::OpenOptions::new().write(true).open(target) {
-            file.set_modified(about.modified()?)?;
-        }
-    } else {
-        return Err(Error::Fault(format!("{} is no file that can be moved", source.display())));
-    }
-    Ok(())
-}
-
-/// Take files that a check or proof wrote out of the copy, so the check sees what main will have. Where they are now.
-pub fn set_apart(repo: &Repo, task: &Value, path: &Path, files: &[String]) -> Result<PathBuf> {
-    let caller = repo.caller;
-    let folder = repo.home.join("left-out").join(task.id().to_string());
-    let modules = submodules(caller, path)?;
-    let parent_of = |file: &Path| file.parent().map_or(Ok(()), fs::create_dir_all);
-    for name in files {
-        let (source, target) = (path.join(named(name)), folder.join(named(name)));
-        if modules.contains(name) {
-            // It stays where it is, and its changes become a patch.
-            let commit = git(caller, &["rev-parse", &format!("HEAD:{name}")], path)?;
-            parent_of(&target)?;
-            let output = format!("--output={}.patch", text(&target));
-            git(caller, &["diff-index", "-p", "--binary", "--submodule=diff", &output, &commit], &source)?;
-            git(caller, &["submodule", "update", "-q", "--force", "--recursive", "--", name], path)?;
-            continue;
-        }
-        // Behind a link it is not in the copy, and moving it would take it from wherever the link points.
-        if !behind_link(path, name) && fs::symlink_metadata(&source).is_ok() {
-            parent_of(&target)?;
-            relocate(&source, &target)?;
-        }
-        if git_ok(caller, &["cat-file", "-e", &format!("HEAD:{name}")], path)? {
-            git(caller, &["checkout", "-q", "HEAD", "--", name], path)?;
-        }
-    }
-    Ok(folder)
 }

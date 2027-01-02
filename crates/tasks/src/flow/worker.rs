@@ -8,8 +8,8 @@ use super::land::{self, Landed};
 use super::{check, ladder, Words};
 use crate::copies::{conflicts, copy_live, disk, git_ok, marked, no_link_on_the_way, prepare, save_leftovers, tidy};
 use crate::landing::secret;
-use crate::repo::{event, git, git_file, me, names, now, quote, short, text, Fields, Repo};
-use crate::{climb as models, stop, Error, Result};
+use crate::repo::{event, git, git_file, me, names, now, path as named, quote, short, text, Fields, Repo};
+use crate::{stop, who as models, Error, Result};
 
 /// So many checks may fail in one try before a stronger worker goes on.
 const CHECKS: i64 = 3;
@@ -104,7 +104,7 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
         said += &format!(
             "\nDo the items in the order that suits you, each to the end: changed, and tried out with the quickest build or test that shows it works.\n\
              After each: agent task done {id} N \"WHAT CHANGED, AND HOW YOU SAW IT WORK\"   The last one runs the project's check and hands all of it in.\n\
-             Start no helpers for the work itself. Cannot do it? agent task stuck {id} \"WHY\". Only the user can decide? agent task ask {id} \"QUESTION\""
+              Start no helpers for the work itself. Cannot do it? agent task stuck {id} \"WHY\". Only the user can decide? agent task ask {id} \"QUESTION\""
         );
     }
     let direct = repo.config().direct.join(", ");
@@ -256,7 +256,8 @@ fn take_live(repo: &Repo, path: &Path, given: &[String]) -> Result<Vec<String>> 
     let direct = repo.config().direct.clone();
     let mut found = Vec::new();
     for name in given {
-        let plain = Path::new(name).strip_prefix(&checkout).unwrap_or(Path::new(name));
+        let full = named(name);
+        let plain = full.strip_prefix(&checkout).unwrap_or(&full);
         let inside = plain.components().all(|part| matches!(part, std::path::Component::Normal(_)));
         let plain = text(plain);
         if !inside || !direct.iter().any(|folder| plain.starts_with(&format!("{}/", folder.trim_end_matches('/')))) {
@@ -272,7 +273,7 @@ fn take_live(repo: &Repo, path: &Path, given: &[String]) -> Result<Vec<String>> 
 }
 
 pub(super) fn put_live(repo: &Repo, checkout: &Path, path: &Path, name: &str) -> Result<()> {
-    if checkout.join(name).symlink_metadata().is_ok() {
+    if checkout.join(named(name)).symlink_metadata().is_ok() {
         return copy_live(checkout, path, name);
     }
     git(repo.caller, &["rm", "-q", "-f", "--ignore-unmatch", "--", name], path).map(drop)
@@ -291,6 +292,10 @@ fn commit(repo: &Repo, path: &Path, message: &str) -> Result<()> {
     if !secrets.is_empty() {
         git(caller, &["reset", "-q"], path)?;
         return stop(format!("These look like secrets, and are not saved: {}. Delete them or add them to .gitignore, then run `done` again.", secrets.join(", ")));
+    }
+    let inside = names(caller, &["diff", "--name-only", "--ignore-submodules=untracked"], path)?;
+    if !inside.is_empty() {
+        return stop(format!("Not saved yet inside submodule {}: commit it there, then run `done` again.", inside.join(", ")));
     }
     if !names(caller, &["diff", "--cached", "--name-only"], path)?.is_empty() || git_file(caller, path, "MERGE_HEAD")?.exists() {
         git(caller, &["commit", "-q", "--no-verify", "--allow-empty", "-m", message], path)?;
@@ -384,6 +389,7 @@ pub(super) fn release(repo: &Repo, task: &mut Value) -> Result<()> {
         save_leftovers(caller, &path, &called(task), &branch(task.id()))?;
         git(caller, &["checkout", "-q", "--detach"], &path)?;
     }
+    agent_walls::room::end_left(&repo.home.join("logs"), &task.text("slot"));
     disk::task_ended(repo, &task.text("slot"), task);
     task["slot"] = Value::Null;
     Ok(())

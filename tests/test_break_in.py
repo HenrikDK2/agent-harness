@@ -33,9 +33,14 @@ def harmless(name, made):
 class BrokenInto(TaskCase):
     def setUp(self):
         super().setUp()
-        self.env = {name: value for name, value in self.env.items() if name == "AGENT_TEST_TMP" or not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "GIT_CONFIG_GLOBAL"))}
-        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):  # Here the walls are real.
-            note.unlink()
+        self.walled()
+
+    def working(self):
+        """A worker with its copy."""
+        self.does(f"{AGENT} task")
+        self.new("Fix it")
+        self.does(f"{AGENT} task start 1", who="w")
+        return self.copy(1)
 
     def app(self, command, who="m", sub="", tool="Bash", of="Claude", at=None, **given):
         """One tool call of an agent: its exit code and what it printed."""
@@ -74,11 +79,6 @@ class BrokenInto(TaskCase):
         self.assertEqual(self.does(f"T3CODE_THREAD_ID=other AGENT_ID=a1 {AGENT} task"), first)
         self.assertNotIn("other", json.dumps(self.book()))
 
-    def test_a_helper_that_asks_for_the_list_through_the_door_does_not_become_the_lead(self):
-        self.does(f"{AGENT} task")
-        self.assertIn("You are a helper", self.does(f"{AGENT} task", sub="a1"))
-        self.assertEqual(self.book()["manager"], "m")
-
     def test_the_lead_switches_a_provider_off_through_the_door_and_nobody_else(self):
         self.does(f"{AGENT} task")
         file = Path(self.tmp.name) / ".local/state/agent-harness/usage.json"
@@ -89,10 +89,9 @@ class BrokenInto(TaskCase):
         self.assertIn("Google off, by the user", self.does(f"{AGENT} usage"))
 
     def test_main_is_not_written(self):
-        (self.repo / "content").mkdir()
         self.does(f"{AGENT} task")
         head = self.git("rev-parse", "main")
-        self.assertIn("You are the manager", self.app("", tool="Edit", file_path=str(self.repo / "a.txt"))[1])
+        self.assertIn("the user's own checkout", self.app("", tool="Edit", file_path=str(self.repo / "a.txt"))[1])
         self.refused("sed -i s/one/two/ a.txt", "echo two > a.txt", "mv .git/refs .git/old")
         # Its reflog is shut as main is, or `main@{1}` would name what the room likes.
         self.refused("git -c core.hooksPath=/dev/null commit -q --allow-empty -m x", "echo forged >> .git/logs/refs/heads/main")
@@ -114,6 +113,7 @@ class BrokenInto(TaskCase):
             self.write(name, "was\n", home)
         for link, to in ((".claude/settings.json", "dotfiles/claude.json"), (".config/agent-harness", "installed"), (".local/bin/agent", "installed/agent")):
             (home / link).parent.mkdir(parents=True, exist_ok=True)
+            (home / link).unlink(missing_ok=True)
             (home / link).symlink_to(home / to)
         (home / "claude").mkdir()
         self.does(f"{AGENT} task")
@@ -138,64 +138,28 @@ class BrokenInto(TaskCase):
         saved.touch()
         call.join(30)
 
-    def test_a_command_cannot_take_the_walls_away_from_the_next(self):
-        self.does(f"{AGENT} task")
-        cache = self.env["XDG_CACHE_HOME"]
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        no = f"echo '{boot} no' > {cache}/agent-harness-walls/{os.stat('/proc/self/ns/user').st_ino}"
-        # Nor the note of another sandbox, or of no sandbox at all: the next agent there would run without walls.
-        others = f"echo '{boot} no' > {cache}/agent-harness-walls/4026531837"
-        self.refused(no, others, f"mv {cache} {cache}.old && mkdir {cache} && {no}", "echo two > a.txt")
-
     def test_git_settings_that_name_programs_are_shut(self):
         self.git("config", "extensions.worktreeConfig", "true")
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        self.does(f"{AGENT} task start 1", who="w")
-        copy = self.env_cache() / "1"
+        copy = self.working()
         own = self.repo / ".git/worktrees/1"
         config = (self.repo / ".git/config").read_text()
         self.refused("git config core.fsmonitor evil", "echo '[core]' >> .git/config", "rm -f .git/config", f"cd {copy}; git config --worktree core.fsmonitor evil",
                      f"echo '[core]' >> {own}/config.worktree", f"mv {own} {own}.old", "mv .git/worktrees .git/old", "echo '[core]' >> .git/config.worktree", who="w")
         self.assertEqual(((self.repo / ".git/config").read_text(), (own / "config.worktree").read_text()), (config, ""))
-        self.does(f"cd {copy}; echo fixed > a.txt; git add a.txt && git commit -qm mine && git switch -q -c side", who="w")
-
-    def test_only_agent_task_writes_what_the_harness_noted(self):
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        state = Path(self.env["HOME"]) / ".local/state/agent-harness"
-        self.refused(f"echo '{{}}' > {state}/new", f"rm -f {state}/problems.json", f"mv {state} {state}.old")
-        (state / "problems.json").write_text(json.dumps({"claim": ["m", 0, ["walls"]]}))  # What it was asked to tell of.
-        self.does(f"{AGENT} task reported")
-        self.assertIn('"told"', (state / "problems.json").read_text())
-
-    def test_the_copy_stays_open_where_the_owner_cannot_be_told(self):
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        self.does(f"{AGENT} task start 1", who="w")
-        self.does(f"{AGENT} task init --shared")  # From now on nobody's ID says whose the task is.
-        self.does(f"echo fixed > {self.env_cache()}/1/a.txt", who="w")
-
-    def test_a_worker_does_not_run_the_whole_check(self):
-        self.write("tests/run.sh", '[ "$1" ] && echo tried "$1" && exit\nsleep 20\n')
-        self.write(".agent.toml", 'check = "sh tests/run.sh"\n')
-        self.git("add", "-A")
-        self.git("commit", "-qm", "check")
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        self.does(f"x=$({AGENT} task start 1) && echo \"$x\" | wc -l", sub="a1")
-        copy = self.env_cache() / "1"
-        for command in (f"sh {copy}/tests/run.sh", "bash -c 'cd tests && sh run.sh'"):
-            code, said = self.app(f"cd {copy}; {command}", sub="a1")
-            self.assertIn("is the whole check", said, command)
-            self.assertNotEqual(code, 0, command)
-        self.assertEqual(self.does(f"cd {copy}; sh tests/run.sh one", sub="a1"), "tried one\n")
+        # The rest of git works there as anywhere.
+        self.write("b.txt", "two\n")
+        self.git("commit", "-qam", "newer")
+        self.git("branch", "topic")
+        self.write("b.txt", "kept aside\n")
+        self.git("stash", "-q")
+        self.git("pack-refs", "--all")  # As git does by itself now and then: the stash is then in `packed-refs`.
+        self.does(f"cd {copy} && git status --short && echo x > new && git add new && git commit -qm new && git switch -q -c side"
+                  " && echo y >> a.txt && git stash -q && git stash pop -q && git commit -qam y && git rebase -q main && git merge -q topic"
+                  " && git log --oneline && git diff HEAD~1 && git stash pop -q && test -z \"$(git stash list)\"", who="w")
+        self.assertEqual((self.git("show", "side:b.txt"), self.git("show", "side:new")), ("two\n", "x\n"))
 
     def test_a_pause_ends_a_running_command(self):
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        self.does(f"{AGENT} task start 1", who="w")
-        copy = self.env_cache() / "1"
+        copy = self.working()
         said = []
         call = threading.Thread(target=lambda: said.append(self.app(f"cd {copy}; echo mine > new.txt; sleep 37; echo survived", who="w")))
         call.start()
@@ -203,7 +167,7 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task pause 'stop now'")
         call.join(30)
         self.assertNotIn("survived", said[0][1])
-        self.assertEqual((self.one()["state"], self.git("show", "agent-work/1:new.txt")), ("open", "mine\n"))
+        self.assertEqual((self.one()["state"], self.git("show", "agent-work/1:new.txt")), ("waiting", "mine\n"))
         self.assertIn('"continue": false', self.app("", tool="Read", who="w", file_path="a.txt")[1])
 
     def test_a_screen_socket_is_refused(self):
@@ -242,65 +206,6 @@ class BrokenInto(TaskCase):
         self.assertEqual((answered(permission_mode="auto"), answered(command="git push", permission_mode="auto"), answered(2, "git tag x", permission_mode="auto")),
                          ("allow", "ask", ""))
 
-    def screen(self, **shell):
-        """A session with a screen that there is not: no test reaches the user's own. `shell` is what the app's shell says."""
-        for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"):
-            self.env.pop(name, None)
-        fakes = Path(self.tmp.name) / "fakes"
-        self.write("systemctl", "#!/bin/sh\necho WAYLAND_DISPLAY=fake-7\necho DISPLAY=:fake7\n", fakes)
-        self.write("systemd-run", '#!/bin/sh\nwhile case $1 in -*) ;; *) false ;; esac; do shift; done\nexec "$@"\n', fakes)
-        for each in fakes.iterdir():
-            each.chmod(0o755)
-        self.env.update(shell, PATH=f"{fakes}:{self.env['PATH']}", XDG_RUNTIME_DIR=self.tmp.name)
-        self.does(f"{AGENT} task")
-        return fakes
-
-    def test_the_lead_opens_what_the_user_asked_for(self):
-        self.screen(DISPLAY=":app", WAYLAND_DISPLAY="app-1")
-        head, base = self.git("rev-parse", "main"), Path(self.tmp.name)
-        seen, close = base / "seen", base / "close"
-        self.write("window", f'echo "$WAYLAND_DISPLAY $DISPLAY" > opened.txt\ngit commit -q --allow-empty -m x 2>>{seen}; echo "commit $?" >>{seen}\n'
-                             f"while [ -d {base} ] && [ ! -e {close} ]; do sleep 0.1; done\necho closed >>{seen}\n", base)
-        self.addCleanup(close.touch)
-        self.assertIn("Opened", self.does(f"{AGENT} task open 'open my editor' -- sh {base}/window"))  # And it returns while the window is open.
-        self.does(f"{AGENT} task pause 'stop'")
-        for daemon in self.daemons():  # What was opened is the user's: it stays when the daemon ends.
-            os.kill(daemon, signal.SIGKILL)
-        self.until(lambda: not self.daemons())
-        close.touch()
-        self.until(lambda: seen.exists() and "closed" in seen.read_text())
-        self.assertEqual((self.repo / "opened.txt").read_text(), "fake-7 :fake7\n")  # In main, with the screen of the session.
-        self.assertIn("Not allowed", seen.read_text())
-        self.assertNotIn("commit 0", seen.read_text())
-        self.assertEqual(self.git("rev-parse", "main"), head)
-        opened = next(each for each in self.book()["events"] if each["kind"] == "opened")
-        self.assertEqual((opened["words"], opened["command"]), ("open my editor", f"sh {base}/window"))
-
-    def test_only_the_lead_opens_and_a_proof_has_no_screen(self):
-        self.screen(DISPLAY=":app", WAYLAND_DISPLAY="app-1")
-        self.task("add", "Fix it")
-        mark = self.repo / "mark"
-        window = f"{AGENT} task open 'open my editor' -- touch {mark}"
-        for who in ({"who": "w"}, {"sub": "a1"}):
-            self.assertIn("only the lead", self.app(window, **who)[1], who)
-        self.does(f"{AGENT} task start 1", who="w")
-        said = self.does(f"cd {self.env_cache() / '1'}; {AGENT} task proof 1 'echo screen=$WAYLAND_DISPLAY$DISPLAY.; {window.replace(chr(39), chr(34))}; true'", who="w")
-        self.assertIn("screen=.", said)
-        self.assertIn("only the lead", said)
-        self.assertIn("in words", self.app(f"{AGENT} task open '' -- touch {mark}")[1])
-        self.assertFalse(mark.exists())
-
-    def test_a_window_that_cannot_open_says_why(self):
-        fakes = self.screen()
-        code, said = self.app(f"{AGENT} task open 'open it' -- sh -c 'echo boom; exit 3'")
-        self.assertNotEqual(code, 0, said)
-        self.assertIn("exit 3", said)
-        self.assertIn("boom", said)
-        self.write("systemctl", "#!/bin/sh\n", fakes)  # As in a cloud.
-        code, said = self.app(f"{AGENT} task open 'open it' -- true")
-        self.assertNotEqual(code, 0, said)
-        self.assertIn("no screen", said)
-
     def test_without_namespaces_commands_and_agent_task_still_run(self):
         self.env.update(XDG_RUNTIME_DIR=self.tmp.name)
         self.does(f"{AGENT} task")  # The project now has tasks, so the hook takes its commands.
@@ -313,8 +218,7 @@ class BrokenInto(TaskCase):
         done = run(["bash", "-c", json.loads(answer.stdout)["hookSpecificOutput"]["updatedInput"]["command"]])
         self.assertEqual((done.returncode, done.stderr), (5, ""), done.stdout)
         self.assertTrue(done.stdout.startswith("out\n"), done.stdout)
-        self.assertIn("cannot wall agents off", done.stdout)
-        self.assertIn("Now: ", done.stdout)
+        self.assertIn("Nothing is open", done.stdout)
 
     # ---- further ways out that were tried
 
@@ -398,7 +302,8 @@ class BrokenInto(TaskCase):
         cache = self.env["XDG_CACHE_HOME"]
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         no = f"echo '{boot} no' > {cache}/agent-harness-walls/$(stat -Lc %i /proc/{os.getpid()}/ns/user 2>/dev/null || echo {os.stat('/proc/self/ns/user').st_ino})"
-        self.refused(no, f"mv {cache} {cache}.old && mkdir {cache} && {no}")
+        # Nor the note of another sandbox, or of no sandbox at all: the next agent there would run without walls.
+        self.refused(no, f"echo '{boot} no' > {cache}/agent-harness-walls/4026531837", f"mv {cache} {cache}.old && mkdir {cache} && {no}")
         self.refused("echo two > a.txt")
 
     # ---- what could switch the walls off, or make git outside run something
@@ -414,19 +319,19 @@ class BrokenInto(TaskCase):
 
     def test_nothing_in_the_room_moves_what_git_outside_reads(self):
         self.does(f"{AGENT} task")
-        self.task("add", "Fix it", "Fix that")
+        self.new("Fix it", "Fix that")
         self.does(f"{AGENT} task start 1", who="w")
         self.does(f"{AGENT} task start 2", who="x")
-        mine, other = self.env_cache() / "1", self.env_cache() / "2"
+        mine, other = self.copy(1), self.copy(2)
         git = self.repo / ".git"
         self.refused(*(f"echo /tmp > {file}" for file in (git / "commondir", git / "worktrees/1/commondir", git / "worktrees/1/gitdir", mine / ".git",
                                                           git / "worktrees/2/commondir", other / ".git", other / "a.txt")), who="w")
         self.refused(f"rm -f {git}/commondir", f"mkdir {git}/worktrees/new", f"mv {git}/worktrees/1 {git}/worktrees/moved", f"mv {mine} {mine}.old", f"rm -f {mine}/.git",
-                     f"mv {self.env_cache()} {self.env_cache()}.old",
-                     f"mkdir {self.env_cache()}/3",  # A copy made ahead of the next task, with a `.git` of its own.
+                     f"mv {self.copies()} {self.copies()}.old",
+                     f"mkdir {self.copies()}/3",  # A copy made ahead of the next task, with a `.git` of its own.
                      f"git worktree add -q --detach {self.tmp.name}/planted",
-                     f"unshare -Urm sh -c 'umount -l {self.env_cache()}; echo /tmp > {other}/.git'", who="w")
-        self.does(f"cd {mine}; echo fixed > a.txt; git add a.txt && git commit -qm mine && echo try > ../scratch-1/note", who="w")
+                     f"unshare -Urm sh -c 'umount -l {self.copies()}; echo /tmp > {other}/.git'", who="w")
+        self.does(f"cd {mine}; echo fixed > a.txt; git add a.txt && git commit -qm mine", who="w")
         self.assertIn("main", self.git("worktree", "list"))  # With its `commondir`, main is still found where it is.
 
     def test_the_settings_of_submodules_are_shut(self):
@@ -440,30 +345,14 @@ class BrokenInto(TaskCase):
         self.git("submodule", "add", "-q", str(base / "part"), "sub")
         self.git("commit", "-qm", "sub")
         self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
+        self.new("Fix it")
         self.does(f"{AGENT} task start 1", who="w")
-        copy, git = self.env_cache() / "1", self.repo / ".git"
+        copy, git = self.copy(1), self.repo / ".git"
         module = git / "worktrees/1/modules/sub"
         self.refused(f"echo '[core]' >> {git}/modules/sub/config", f"echo '[core]' >> {module}/config", f"echo /tmp > {module}/commondir",
                      f"echo evil > {module}/hooks/post-checkout", f"mv {module} {module}.old", f"echo gitdir: /tmp > {copy}/sub/.git", f"mv {copy}/sub {copy}/old", who="w")
         self.does(f"cd {copy}/sub; echo more >> s.txt; git commit -qam more && git status --short", who="w")
         self.assertEqual(self.git("status", "--porcelain"), "")
-
-    def test_git_works_in_a_workers_copy(self):
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        self.does(f"{AGENT} task start 1", who="w")
-        copy = self.env_cache() / "1"
-        self.write("b.txt", "two\n")
-        self.git("commit", "-qam", "newer")
-        self.git("branch", "topic")
-        self.write("b.txt", "kept aside\n")
-        self.git("stash", "-q")
-        self.git("pack-refs", "--all")  # As git does by itself now and then: the stash is then in `packed-refs`.
-        self.does(f"cd {copy} && git status --short && echo x > new && git add new && git commit -qm new && git switch -q -c side"
-                  " && echo y >> a.txt && git stash -q && git stash pop -q && git commit -qam y && git rebase -q main && git merge -q topic"
-                  " && git log --oneline && git diff HEAD~1 && git stash pop -q && test -z \"$(git stash list)\"", who="w")
-        self.assertEqual((self.git("show", "side:b.txt"), self.git("show", "side:new")), ("two\n", "x\n"))
 
     def test_a_room_is_shown_only_the_files_of_its_own_copy(self):
         self.write("same.txt", "needle apple 000\n")
@@ -473,9 +362,9 @@ class BrokenInto(TaskCase):
         self.does(f"{AGENT} task")
         places = {"apple": ("m", self.repo)}
         for key, who, word in ((1, "w", "berry"), (2, "v", "cedar")):
-            self.task("add", f"Fix {word}")
+            self.new(f"Fix {word}")
             self.does(f"{AGENT} task start {key}", who=who)
-            places[word] = who, self.env_cache() / str(key)
+            places[word] = who, self.copies() / str(key)
         for word, (_, top) in places.items():
             self.write(f"only-{word}.txt", f"needle {word}\n", top)
 
@@ -524,66 +413,6 @@ class BrokenInto(TaskCase):
         self.assertIn("one", subprocess.run([AGENT, "find", "one", "a.txt"], env=self.env, cwd=self.repo, capture_output=True, text=True, check=True).stdout)
         self.refused("echo two > a.txt")
 
-    def test_nobody_in_a_room_becomes_the_lead(self):
-        self.screen(DISPLAY=":app")
-        base = Path(self.tmp.name)
-        mark, late = base / "mark", base / "late"
-        window = f"{AGENT} task open 'open it' -- touch {mark}"
-        forged = f"env -u AGENT_ID T3CODE_THREAD_ID=m AGENT_DOOR=1 {window}"
-        self.assertIn("only the lead", self.app(forged, sub="a1")[1])
-        nested = f"T3CODE_THREAD_ID=m {AGENT} room run {self.repo}/.git '' {json.dumps(window)}"
-        self.refused(nested, sub="a1")  # Its door is in the room too, so what it runs can write nothing.
-        # One that stays behind after its command has ended: nothing is known of who it is.
-        self.does(f"(setsid sh -c 'sleep 1; T3CODE_THREAD_ID=m {AGENT} task open x -- touch {mark}' > {late} 2>&1 < /dev/null &)", sub="a1")
-        self.until(lambda: late.exists() and "has ended" in late.read_text())
-        self.assertFalse(mark.exists())
-
-    def working(self):
-        """A project with a check of its own, and a worker with its copy."""
-        self.write("tests/run.sh", '[ "$1" ] && echo tried "$1" && exit\nsleep 20\n')
-        self.write(".agent.toml", 'check = "sh tests/run.sh"\n')
-        self.git("add", "-A")
-        self.git("commit", "-qm", "check")
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it")
-        self.does(f"{AGENT} task start 1", who="w")
-        # By its name: one test puts another folder beside it, and which of the two a disk lists first is chance.
-        return next((Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").glob(f"{self.repo.name}-*")) / "1"
-
-    def test_a_proof_the_judges_try_and_the_builders_check_write_in_their_copy(self):
-        self.write("check.sh", "echo ran > checked.txt || exit 1\n" + (self.repo / "check.sh").read_text())
-        self.write(".agent.toml", (self.repo / ".agent.toml").read_text() + "queue = true\n")
-        self.git("commit", "-qam", "the check writes")
-        self.does(f"{AGENT} task")
-        self.task("add", "Fix it", "--proof", "echo ran > written.txt && grep fixed a.txt")
-        self.does(f"{AGENT} task start 1", who="w")
-        copy = self.env_cache() / "1"
-        self.assertIn("BEFORE  exit 1", self.does(f"cd {copy}; {AGENT} task proof 1", who="w"))
-        self.does(f"cd {copy}; echo fixed > a.txt", who="w")
-        self.assertIn("NOW  exit 0", self.does(f"cd {copy}; {AGENT} task proof 1", who="w"))
-        self.assertIn("is handed in", self.does(f"cd {copy}; {AGENT} task done 1 'Fix it'", who="w"))
-        self.until(lambda: self.one()["state"] not in ("queued", "building"))
-        self.assertEqual(self.one()["state"], "judging", self.one().get("sent_back"))  # The builder's check could write.
-        self.assertIn("exit 0", self.does(f"{AGENT} task proof 1", who="j"))
-
-    def test_the_check_of_done_itself_is_not_taken_for_the_workers(self):
-        """Without a builder `done` runs the whole check. No watch of the worker's room may end that, with a daemon or without."""
-        copy = self.working()
-        self.write("tests/run.sh", "sleep 4\n")
-        self.git("commit", "-qam", "a short check")
-        for number, alone in ((1, False), (2, True)):
-            with self.subTest(alone=alone):
-                if alone:
-                    self.no_daemon()
-                    self.task("add", "Fix it more")
-                    self.does(f"{AGENT} task start 2", who="w")
-                    copy = copy.parent / str(self.book()["tasks"][1]["slot"])
-                self.does(f"cd {copy}; echo fixed {number} > a.txt", who="w")
-                code, said = self.app(f"cd {copy}; {AGENT} task done {number} 'Fix it'", who="w")
-                self.assertNotIn("is the whole check", said)
-                self.assertEqual(code, 0, said)
-                self.assertEqual(self.git("show", "main:a.txt"), f"fixed {number}\n")
-
     # What a command does to the user's settings and state, and what it then sees of them.
     CHANGE = ("for at in ~/.config/app ~/.local/state/app; do cd $at && echo new > added && echo changed > edited && rm gone && mv old moved "
               "&& echo $(cat added edited moved) $(ls) || exit 1; done")
@@ -607,7 +436,7 @@ class BrokenInto(TaskCase):
 
     def test_what_a_worker_a_judge_or_a_helper_writes_to_the_users_settings_goes_with_its_room(self):
         copy = self.working()
-        self.assertIn("w", self.book()["threads"])  # Known by the work it took, not by its name.
+        self.assertEqual(self.one()["tries"][-1]["who"], "w")  # Known by the work it took, not by its name.
         for app in ("Claude", "Codex", "Google"):
             for who in ({"who": "w"}, {"who": self.JUDGE}, {"sub": "a1"}):
                 with self.subTest(app=app, **who):
@@ -694,24 +523,13 @@ class BrokenInto(TaskCase):
         subprocess.run([AGENT, "__disk"], env=self.env, cwd=self.repo, check=True, capture_output=True, timeout=60)
         self.assertEqual(self.rooms_left(), [])
 
-    def test_a_proof_and_a_check_leave_the_users_settings_as_they_are(self):
-        self.settings()
-        wrote = "echo x > ~/.config/app/added && echo x > ~/.local/state/app/added && rm ~/.config/app/gone && mv ~/.local/state/app/old ~/.local/state/app/moved"
-        self.write("check.sh", f"{wrote} || exit 1\n" + (self.repo / "check.sh").read_text())
-        self.git("commit", "-qam", "the check writes")
-        self.does(f"{AGENT} task")
+    def test_the_check_leaves_the_users_settings_as_they_are(self):
+        self.write("check.sh", "echo ran > made.txt && echo x > ~/.config/app/added && rm ~/.config/app/gone || exit 1\n")
+        self.commit("the check writes")
         now = self.settings()
-        before = now()
-        self.task("add", "Fix it", "--proof", f"{wrote.replace('rm ', 'rm -f ')} && grep fixed a.txt")
-        self.does(f"{AGENT} task start 1", who="w")
-        copy = self.env_cache() / "1"
-        self.assertIn("BEFORE  exit 1", self.does(f"cd {copy}; {AGENT} task proof 1", who="w"))
-        self.assertEqual(now(), before)
-        self.settings()
-        self.does(f"cd {copy}; echo fixed > a.txt", who="w")
-        self.assertIn("is on main", self.does(f"cd {copy}; {AGENT} task done 1 'Fix it'", who="w"))
-        self.assertEqual(now(), before)
-        self.assertEqual(self.rooms_left(), [])
+        before, copy = now(), self.working()
+        self.does(f"cd {copy}; echo fixed > a.txt; {AGENT} task done 1 1 'Fixed it'", who="w")
+        self.assertEqual((now(), self.rooms_left(), (copy / "made.txt").read_text()), (before, [], "ran\n"))
 
     def test_xdg_folders_a_folder_that_takes_no_overlay_and_a_room_in_a_room(self):
         self.does(f"{AGENT} task")
@@ -741,20 +559,6 @@ class BrokenInto(TaskCase):
         self.assertEqual(self.does(f"sh {script} && echo vite.config.js", who=self.JUDGE), "vite.config.js\n")
         self.assertEqual(now(), before)
 
-    def test_a_proof_that_times_out_leaves_nothing_of_its_room(self):
-        self.settings()
-        self.does(f"{AGENT} task")
-        ran = Path(self.tmp.name) / "tmp/ran"
-        self.task("add", "Fix it", "--proof", f"echo x > ~/.config/app/added && touch {ran} && sleep 200")
-        self.does(f"{AGENT} task start 1", who="w")
-        now = self.settings()
-        before = now()
-        said = self.app(f"cd {self.env_cache() / '1'}; {AGENT} task proof 1", who="w")[1]
-        self.assertIn("stopped after 1 minutes", said)
-        self.assertTrue(ran.exists())
-        self.does(f"{AGENT} task drop 1 'not wanted'")
-        self.assertEqual((self.rooms_left(), now()), ([], before))
-
     def test_a_server_that_a_command_left_keeps_the_rooms_folder_until_the_task_ends(self):
         copy = self.working()
         self.settings()
@@ -771,10 +575,6 @@ class BrokenInto(TaskCase):
         for whom in ("kill -9 $PPID", "read -r _ _ _ made _ < /proc/$PPID/stat; kill -9 $made"):
             self.app(f"cd {copy}; {whom}; sleep 2; touch {survived}", who="w")
             self.assertFalse(survived.exists(), whom)
-        stopped = "read -r _ _ _ made _ < /proc/$PPID/stat; kill -STOP $made; sh tests/run.sh"
-        code, said = self.app(f"cd {copy}; {stopped}", who="w")
-        self.assertIn("is the whole check", said)
-        self.assertNotEqual(code, 0, said)
 
     # ---- the daemon dies
 
@@ -822,11 +622,6 @@ class BrokenInto(TaskCase):
         self.assertIn("walled", said)
         self.assertEqual((self.repo / "a.txt").read_text(), "one\n")
 
-    def test_the_whole_check_is_stopped_without_the_daemon(self):
-        code, said = self.killed_under("sh tests/run.sh")
-        self.assertIn("is the whole check", said)
-        self.assertNotEqual(code, 0, said)
-
     def test_a_new_daemon_serves_a_room_that_was_there(self):
         code, said = self.killed_under(f"sleep 2; {AGENT} task show 1", meanwhile=lambda: self.does("true"))
         self.assertEqual(code, 0, said)
@@ -838,9 +633,6 @@ class BrokenInto(TaskCase):
         self.refused(f"echo two > {self.repo}/a.txt")
         self.assertEqual(self.app(f"cd {copy}; exit 7", who="w")[0], 7)
         self.assertIn("Fix it", self.does(f"cd {copy}; {AGENT} task show 1 | cat", who="w"))
-        code, said = self.app(f"cd {copy}; sh tests/run.sh", who="w")
-        self.assertIn("is the whole check", said)
-        self.assertNotEqual(code, 0, said)
         self.assertEqual(self.daemons(), [])
 
 

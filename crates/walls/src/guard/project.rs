@@ -186,8 +186,17 @@ pub(crate) fn settings_go(gitdir: &Path, slots: &Path, agent: &str, cwd: &Path) 
     let book = book(&join(gitdir, "agent/tasks.json"));
     let of = |name| book.as_ref().and_then(|book| book.get(name));
     let leads = of("manager").and_then(Value::str) == Some(thread.as_bytes());
-    let started = thread.starts_with(agent_base::DELEGATED) || of("threads").and_then(|threads| threads.get(thread)).is_some();
+    let started = thread.starts_with(agent_base::DELEGATED) || took(book.as_ref(), thread.as_bytes());
     !thread.is_empty() && !leads && started
+}
+
+/// Whether this thread has been a worker of any bundle on the list.
+fn took(book: Option<&Value>, thread: &[u8]) -> bool {
+    let all = |of: Option<&Value>, name: &str| match of.and_then(|of| of.get(name)) {
+        Some(Value::Arr(all)) => all.clone(),
+        _ => Vec::new(),
+    };
+    all(book, "tasks").iter().any(|task| all(Some(task), "tries").iter().any(|one| one.get("who").and_then(Value::str) == Some(thread)))
 }
 
 /// The main checkout around this path when its work goes through `agent task`, else nothing. The copies of workers are no main checkout.

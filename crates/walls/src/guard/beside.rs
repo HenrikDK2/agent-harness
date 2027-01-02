@@ -4,7 +4,6 @@
 //! rename, and a project in the home folder would lose all of it.
 
 use super::project::{book, caches, parent, sha1, thread};
-use super::scout::{tidy, LATER};
 use crate::rules::{bare, commands_and_outputs, Word};
 use super::{bytes, home, join, real};
 use crate::json::{self, Value};
@@ -13,6 +12,12 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+/// How long the same call again still counts as the answer to a refusal.
+const LATER: Duration = Duration::from_secs(30 * 60);
+/// Notes older than this go.
+const DAY: Duration = Duration::from_secs(24 * 3600);
 
 /// `$XDG_DATA_HOME/agent-harness/<Project>`, one folder in it for each task. Another project of the same name, whose
 /// mark stands there, gets a folder of its own.
@@ -319,4 +324,13 @@ fn created(script: &str, cwd: &Path, depth: usize) -> Vec<PathBuf> {
     }
     made.extend(outputs.iter().filter(|(at, _)| *at >= commands.len()).filter_map(|(_, word)| named(word, here.as_deref())));
     made
+}
+
+fn tidy(folder: &Path) {
+    for each in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let old = each.metadata().and_then(|found| found.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DAY));
+        if old {
+            let _ = fs::remove_file(each.path());
+        }
+    }
 }

@@ -3,11 +3,11 @@
 use serde_json::{json, Value};
 
 use super::book::{self, called, find, find_mut, handing_in, item_mut, items, joinable, left, name_of, places};
-use super::{ladder, worker, Words};
+use super::{ladder, load, rooms, worker, Words};
 use crate::checks::stop_running;
 use crate::copies::disk;
-use crate::repo::{ago, event, now, quote, short, text, unlimited, Fields, Repo};
-use crate::{stop, Args, Result};
+use crate::repo::{ago, event, me, now, quote, short, text, unlimited, Fields, Repo};
+use crate::{stop, Result};
 
 const HOW: &str = "You lead. Questions, scripts and small edits you do yourself: agent task quick \"WHAT\" gives you a copy to edit, and no review.\n\
 Bigger work a worker does: agent task add \"THE USER'S WORDS\"... --to ID | --new \"NAME\". Put what belongs together in one bundle: one worker reads the code once for all of it. Look nothing up for a worker, it reads for itself.";
@@ -56,7 +56,9 @@ pub(super) fn screen(repo: &Repo) -> Result<()> {
         caller.say(format!("PAUSED: \"{}\". Start nothing. On the user's word: agent task resume", book.str("paused")));
     }
     let (mut at_work, mut todo) = (Vec::new(), Vec::new());
-    let mut free = if book.is("paused") { 0 } else { places(repo, &book) };
+    let running = book.list("tasks").iter().filter(|task| task.str("state") == "running").count();
+    let busy = load::too_much(caller, running);
+    let mut free = if book.is("paused") || busy.is_some() { 0 } else { places(repo, &book) };
     let mut waits = Vec::new();
     for task in book.list("tasks") {
         let (id, name) = (task.id(), called(task));
@@ -90,7 +92,7 @@ pub(super) fn screen(repo: &Repo) -> Result<()> {
         caller.say(format!("AT WORK (ended without a word? agent task gone ID)\n{}", at_work.join("\n")));
     }
     if !waits.is_empty() {
-        caller.say(format!("WAITS for a free place: {}", waits.join(", ")));
+        caller.say(format!("WAITS {}: {}", busy.map_or_else(|| "for a free place".into(), |why| format!("as {why}")), waits.join(", ")));
     }
     if todo.is_empty() {
         caller.say(if at_work.is_empty() { "Nothing is open." } else { "Nothing to do until one of them ends. End your turn." });
@@ -225,16 +227,16 @@ pub(super) fn drop(repo: &Repo, words: &Words) -> Result<()> {
 pub(super) fn pause(repo: &Repo, words: &Words) -> Result<()> {
     only_lead(repo, "pauses the work")?;
     let finish = words.has("--finish");
-    let running = repo.change(|book| {
+    let (running, spare) = repo.change(|book| {
         book::lead(repo, book);
         book["paused"] = words.at(0).into();
         event(book, "paused", json!({"why": words.at(0)}));
         if finish {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let at_work: Vec<(i64, String)> = book.list("tasks").iter().filter(|task| task.str("state") == "running").map(|task| (task.id(), book::who(task).to_string())).collect();
         book["stopped"] = at_work.iter().map(|(_, who)| who.as_str()).filter(|who| !who.is_empty() && *who != book.str("manager")).collect::<Vec<_>>().into();
-        Ok(at_work)
+        Ok((at_work, vec![book.text("manager"), me(repo.caller, book)]))
     })?;
     if finish {
         repo.caller.say("Nothing new starts. What is at work goes on to its end. Again all, on the user's word: agent task resume");
@@ -243,6 +245,7 @@ pub(super) fn pause(repo: &Repo, words: &Words) -> Result<()> {
     std::fs::create_dir_all(&repo.slots)?;
     // The hooks and the rooms look for this before they look at anything else.
     std::fs::File::options().create(true).append(true).open(repo.slots.join("paused"))?;
+    rooms::stop(repo, &spare)?;
     for (id, _) in &running {
         stop_running(repo, *id);
     }
@@ -311,7 +314,6 @@ pub(super) fn show(repo: &Repo, words: &Words) -> Result<()> {
 }
 
 pub(super) fn init(repo: &Repo, words: &Words) -> Result<()> {
-    let args = Args { shared: words.has("--shared"), main: words.option("--main").map(String::from), ..Args::default() };
-    crate::setup::init(repo, &args)?;
+    crate::setup::init(repo, words.has("--shared"), words.option("--main"))?;
     book::begin(repo)
 }

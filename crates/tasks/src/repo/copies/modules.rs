@@ -56,6 +56,28 @@ pub fn hide(caller: &Caller, path: &Path, files: &BTreeSet<(String, String)>) ->
     Ok(())
 }
 
+/// What was committed inside submodules here goes to the same ones of the main checkout, as main will name it. Those that could not.
+pub fn hand_over(repo: &Repo, path: &Path) -> Result<Vec<String>> {
+    let (caller, checkout, mut lost) = (repo.caller, repo.checkout(), Vec::new());
+    for name in submodules(caller, path)? {
+        let from = path.join(named(&name));
+        let commit = git_said(caller, &["rev-parse", "HEAD"], &from)?;
+        // Fetched from its own origin: all can get it there.
+        if !git_said(caller, &["branch", "-r", "--contains", &commit], &from)?.is_empty() {
+            continue;
+        }
+        let to = checkout.as_ref().map(|checkout| checkout.join(named(&name))).filter(|to| to.join(".git").exists());
+        if to.as_ref().is_some_and(|to| git_ok(caller, &["cat-file", "-e", &commit], to).unwrap_or(false)) {
+            continue;
+        }
+        let kept = to.is_some_and(|to| git_fine(caller, &["fetch", "-q", &text(&from), &format!("{commit}:refs/heads/agent-work/{}", &commit[..commit.len().min(10)])], &to).is_ok_and(|run| run.status.success()));
+        if !kept {
+            lost.push(name);
+        }
+    }
+    Ok(lost)
+}
+
 /// The submodules in use, at the commits this copy names. Only for a copy with nothing unsaved.
 pub fn fresh_submodules(repo: &Repo, path: &Path, must: bool) -> Result<()> {
     let caller = repo.caller;

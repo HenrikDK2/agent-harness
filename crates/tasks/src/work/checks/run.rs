@@ -12,8 +12,12 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 use crate::repo::{self, Repo};
-use crate::{builder, signal_fd, stopped, Caller, Result};
+use crate::{group, signal_fd, stopped, Caller, Result};
 
+/// What a shell says of a program that is not there or may not run.
+pub(crate) const CANNOT_RUN: [i32; 2] = [126, 127];
+/// So many bytes of words one command takes at most.
+pub(crate) const WORDS: usize = 90_000;
 pub const TIMED_OUT: i32 = 124;
 /// Seconds. A run that takes this long is not for trying things out.
 pub fn long() -> f64 {
@@ -136,10 +140,10 @@ pub fn run(caller: &Caller, command: &str, cwd: &Path, minutes: f64, log: &Path,
     let mut out = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(log)?;
     // Where this process is under other limits than the one who asked (the daemon's), the command goes under theirs.
     let mut words: Vec<OsString> = Vec::new();
-    if builder::cgroup(own) != builder::cgroup(caller.pid) {
-        words.extend(builder::of_its_own(caller, false).into_iter().map(OsString::from));
+    if group::cgroup(own) != group::cgroup(caller.pid) {
+        words.extend(group::of_its_own(caller, false).into_iter().map(OsString::from));
     }
-    words.extend([builder::program(caller).into_os_string(), "room".into(), "only".into(), gitdir.into(), command.into()]);
+    words.extend([group::program(caller).into_os_string(), "room".into(), "only".into(), gitdir.into(), command.into()]);
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) };
     reap(0);
     let before: HashSet<i32> = processes().into_iter().filter(|each| each.1 == own).map(|each| each.0).collect();

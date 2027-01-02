@@ -89,13 +89,6 @@ fn doctor() -> i32 {
     // Inside a room they are there, and no second one can be tried.
     let walls = std::env::var_os("AGENT_ROOM").is_some() || crate::room::walls();
     println!("walls:        {}", if walls { "ok" } else { "none: this computer cannot make them, so commands run without them" });
-    if let Ok(caller) = crate::task::Caller::own() {
-        let found = crate::task::problems::problems(&caller);
-        println!("problems:     {}", if found.is_empty() { "none" } else { "" });
-        for each in found {
-            println!("- {}\n  What to do: {}", each.wrong, each.todo);
-        }
-    }
     i32::from(!(rules && runs))
 }
 
@@ -204,8 +197,6 @@ fn check(target: &[u8]) -> i32 {
             }
         }
     }
-
-    found.issues.extend(agent_tasks::refactor::too_long_in(Path::new(target)));
 
     if found.issues.is_empty() {
         println!("harness check: ok");

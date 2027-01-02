@@ -8,9 +8,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
-use crate::repo::{git_file, os, path as named, text, Repo};
+use crate::repo::{path as named, text, Repo};
 use crate::{stop, Error, Result};
-use super::*;
 
 /// Whether a folder on the way is a link, so this name is really a file somewhere else.
 pub fn behind_link(folder: &Path, name: &str) -> bool {
@@ -156,33 +155,6 @@ pub(crate) fn copy_live(checkout: &Path, path: &Path, name: &str) -> Result<()> 
     io::copy(&mut from, &mut into)?;
     into.set_permissions(from.metadata()?.permissions())?;
     Ok(())
-}
-
-/// The worker's copy with the live files on top, as main will be once both have landed. They are noted, in case this is killed.
-/// Python's `with with_live_files(repo, path, files):` runs `what` inside.
-pub fn with_live_files<T>(repo: &Repo, path: &Path, files: &[String], what: impl FnOnce() -> Result<T>) -> Result<T> {
-    let caller = repo.caller;
-    if !files.is_empty() {
-        // In one step: half a name could be another file, which would then be cleared.
-        let note = git_file(caller, path, "agent-live")?;
-        let new = note.with_file_name("agent-live.new");
-        fs::write(&new, os(&files.join("\0")).as_bytes())?;
-        fs::rename(&new, &note)?;
-    }
-    let result = (|| {
-        clear(path, files)?;
-        let checkout = repo.checkout();
-        for name in files {
-            let Some(checkout) = &checkout else { break };
-            let source = checkout.join(named(name));
-            if !behind_link(checkout, name) && (source.is_symlink() || source.is_file()) {
-                copy_live(checkout, path, name)?;
-            }
-        }
-        what()
-    })();
-    tidy(caller, path)?;
-    result
 }
 
 /// Files that still hold both versions of a conflict.

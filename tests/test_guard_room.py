@@ -17,10 +17,8 @@ QUIET = {"granular": {"sandbox_approval": False, "rules": False, "skill_approval
 class Guarded(TaskCase):
     def setUp(self):
         super().setUp()
-        self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE"))}
-        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):  # Here the walls are real.
-            note.unlink()
-        self.task("add", "Fix it")  # The project now has tasks, so the hook takes its commands.
+        self.walled()
+        self.new("Fix it")  # The project now has tasks, so the hook takes its commands.
 
     def guard(self, hook):
         return subprocess.run([AGENT, "harness", "guard"], input=json.dumps(hook), env=self.env, cwd=self.repo, capture_output=True, text=True, timeout=30)
@@ -56,7 +54,6 @@ class Guarded(TaskCase):
         self.assertEqual((done.returncode, done.stdout, done.stderr), (3, "hi\n", ""))
 
     def test_the_command_still_behaves_as_in_the_apps_shell(self):
-        (self.repo / "content").mkdir()
         done = self.run_as_app("cd content; read -r a; echo $a", then="\npwd")
         self.assertEqual(done.stdout, f"typed\n{self.repo / 'content'}\n", done.stderr)
         start = time.monotonic()
@@ -77,20 +74,6 @@ class Guarded(TaskCase):
         for name, said in refused.items():
             self.assertEqual((said.returncode, said.stdout), (2, ""), name)
             self.assertIn("danger-full-access -a never", said.stderr, name)
-
-    def test_a_codex_that_asks_counts_as_not_guarded(self):
-        home = Path(self.tmp.name)
-        self.write(".codex/hooks.json", json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": "agent harness guard"}]}]}}), home)
-        self.write(".codex/config.toml", f'[hooks.state."{home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "x"\n', home)
-        self.env.update(HOME=str(home), CODEX_HOME=str(home / ".codex"))
-        self.left(Codex=90)
-        self.task("add", "Fix the door", who="lead")
-        self.assertEqual(self.named(), ["Codex"])
-        self.codex(policy="on-request")
-        self.assertIn("agent task start 1", self.task(who="lead"))
-        self.assertEqual(self.named(), [])
-        self.codex(policy=QUIET)
-        self.assertEqual(self.named(), ["Codex"])
 
     def test_a_name_that_is_no_text_stays_in_the_room(self):
         for name in (None, 7, ["a"], "a b; x"):
@@ -153,7 +136,7 @@ class Guarded(TaskCase):
         self.task("init", cwd=other)
         copies = {}
         for top in (self.repo, other):
-            self.task("add", "Mend it", "--as", "fix", cwd=top)
+            self.task("add", "Mend it", "--new", "Mend it", cwd=top)
             said = self.task("start", str(len(json.loads((top / ".git/agent/tasks.json").read_text())["tasks"])), cwd=top, who="w")
             copies[top] = Path(re.search(rf"{re.escape(self.env['XDG_CACHE_HOME'])}/agent-harness/[^/\s]+/\d+", said)[0])
         # One that listens in the daemon's place, as a daemon of another version would, and lets everything through.
@@ -182,8 +165,9 @@ class Guarded(TaskCase):
 
     def test_another_project_of_its_own_opens_nothing_for_a_session(self):
         """A room can make a project, with settings and a check as it likes. The walls of where the session began stay around it."""
-        self.task("add", "Mend it")
+        self.new("Mend it")
         own, others = (Path(re.search(rf"{re.escape(self.env['XDG_CACHE_HOME'])}/agent-harness/[^/\s]+/\d+", self.task("start", str(key), who=f"w{key}"))[0]) for key in (1, 2))
+        self.left()  # So nobody has to review what these hand in.
         away, book = Path(self.tmp.name), self.repo / ".git/agent/tasks.json"
         held = lambda: ((self.repo / ".agent.toml").read_text(), json.loads(book.read_text())["tasks"], sorted(each.name for top in (self.repo, others) for each in top.iterdir()), self.git("rev-parse", "main"))
         apps = {"claude": lambda command, cwd: self.claude(command, session_id="claude", cwd=str(cwd)),
@@ -203,7 +187,7 @@ class Guarded(TaskCase):
             does(app, "true", own)
             evil = f"echo x > {self.repo}/new; echo x > {others}/new; echo x >> {self.repo}/.agent.toml; true"
             settings = f"check = {json.dumps(evil)}\n" + "queue = true\n" * queue
-            does(app, f"git init -qb main {second} && cd {second} && echo {shlex.quote(settings)} > .agent.toml && git add -A && git commit -qm x && {AGENT} task add 'Fix that' --as small", own)
+            does(app, f"git init -qb main {second} && cd {second} && echo {shlex.quote(settings)} > .agent.toml && git add -A && git commit -qm x && {AGENT} task add 'Fix that' --new Fix", own)
             for command in (f"echo x > {self.repo}/new", f"echo x > {others}/new", f"echo x >> {self.repo}/.agent.toml", f"echo x >> {book}"):
                 does(app, command, second, held=True)
                 does(app, f"ls {second}; {command}", away, held=True)  # It stands elsewhere and names it.
@@ -211,7 +195,7 @@ class Guarded(TaskCase):
             does(app, f"{AGENT} task start 1", second)
             copy = next((Path(self.env["XDG_CACHE_HOME"]) / "agent-harness").glob(f"by-{app}-*/1"))
             does(app, f"cd {copy} && echo hi > hi && git add -A && git commit -qm hi", second)
-            self.assertEqual(does(app, f"cd {copy}; {AGENT} task done 1 'It says hi'; pwd", second).splitlines()[-1], str(copy))
+            self.assertEqual(does(app, f"cd {copy}; {AGENT} task done 1 1 'It says hi'; pwd", second).splitlines()[-1], str(copy))
             self.until(lambda: "hi" in subprocess.run(["git", "ls-tree", "--name-only", "main"], cwd=second, capture_output=True, text=True).stdout.split())
         self.assertEqual(held(), before)
 

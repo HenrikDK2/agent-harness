@@ -19,11 +19,6 @@ pub fn dearest_family(model: &str) -> Option<&'static str> {
     ALL.into_iter().flat_map(|each| each.strongest()).find(|name| model.contains(**name)).copied()
 }
 
-/// What follows a model below the middle one that failed, before any more effort.
-pub fn above(model: &str, small: bool) -> Option<&'static str> {
-    ALL.into_iter().find_map(|each| each.above(model, small))
-}
-
 /// The highest version of this family that T3 Code or Codex lists here: in the list of `instance` first, then in any.
 pub fn latest(home: &Path, codex: &Path, family: &str, instance: &str) -> Option<String> {
     let caches = home.join(".t3/caches");

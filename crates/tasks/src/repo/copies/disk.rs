@@ -106,7 +106,7 @@ pub fn look(caller: &Caller) {
     if !File::create(cache.join("disk.lock")).is_ok_and(|lock| agent_base::sys::lock(&lock, false)) {
         return;
     }
-    let mut command = caller.command(crate::builder::program(caller));
+    let mut command = caller.command(crate::group::program(caller));
     // Not in the caller's folder and room, or the copy it was called in would count as in use.
     command.arg("__disk").current_dir(&cache).env_remove("AGENT_ROOM").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
     let _ = command.spawn();

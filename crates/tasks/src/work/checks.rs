@@ -1,5 +1,4 @@
-//! The project's check and the proofs.
-
+//! Running the project's check, and reading what it says.
 
 macro_rules! pattern {
     ($vis:vis $name:ident, $text:expr) => {
@@ -7,16 +6,10 @@ macro_rules! pattern {
     };
 }
 
-#[path = "checks/run.rs"]
-mod run;
 #[path = "checks/failures.rs"]
 mod failures;
-#[path = "checks/check.rs"]
-mod check;
-#[path = "checks/proofs.rs"]
-mod proofs;
+#[path = "checks/run.rs"]
+mod run;
 
-pub use run::*;
 pub use failures::*;
-pub use check::*;
-pub use proofs::*;
+pub use run::*;

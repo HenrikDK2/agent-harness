@@ -157,7 +157,7 @@ def trial(program, box):
                                "cwd": folder, "permission_mode": "bypassPermissions"})
         guard = [program, "harness", "guard"]
         for words, given, code, said in ((["git", "init", "-q", "-b", "main"], None, 0, ""), (["git", "commit", "-qm", "first", "--allow-empty"], None, 0, ""),
-                                         ([program, "task", "init"], None, 0, ""), ([program, "task", "add", "Trial", "--as", "small"], None, 0, "Added task 1"),
+                                         ([program, "task", "init"], None, 0, ""), ([program, "task", "add", "Trial", "--new", "Trial"], None, 0, "agent task start 1"),
                                          ([program, "task", "show", "1"], None, 0, "Trial"), (guard, hook("refused-by-the-trial"), 2, "your settings deny"),
                                          (guard, hook("true"), 0, "room run")):
             try:

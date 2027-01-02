@@ -10,8 +10,6 @@ use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::spent;
-use super::climb;
 use super::repo::{ascii, me, now, Fields, Repo};
 use super::{report, stop, Caller, Result};
 
@@ -62,11 +60,6 @@ pub fn left(caller: &Caller) -> Value {
                             new["week"] = (week.round_ties_even() as i64).into();
                             new["hours"] = hours.map(|hours| hours.round_ties_even() as i64).into();
                             new["ends"] = ends.into();
-                            if let Some(new) = new.as_object_mut() {
-                                new.shift_remove("failing");
-                            }
-                        } else if new.get("failing").is_none() {
-                            new["failing"] = now().into(); // Since when it could not be read.
                         }
                         (name.to_string(), new)
                     })
@@ -191,46 +184,6 @@ pub fn best(caller: &Caller, known: &Value, but: &[&str]) -> String {
     next.map(|(name, _)| name.clone()).unwrap_or_default()
 }
 
-/// The group needs enough of one week for its strongest worker.
-pub(crate) fn for_group(caller: &Caller, known: &Value, right: &str) -> (Provider, bool) {
-    let own = climb::mine(caller);
-    let primary = Provider::named(right).unwrap_or_else(|| {
-        if off(caller, own.name()) {
-            instead(caller, &[]).split(" or ").next().and_then(Provider::named).unwrap_or(own)
-        } else {
-            own
-        }
-    });
-    let low = |app: Provider| known[app.name()]["week"].as_i64().is_some_and(|week| week < 20);
-    if !low(primary) {
-        return (primary, true);
-    }
-    let next = order(known, now()).into_iter()
-        .find(|(name, each)| *name != primary.name() && !out(each) && each.int("week") >= 20 && guarded(caller, name));
-    match next.and_then(|(name, _)| Provider::named(name)) {
-        Some(app) => (app, true),
-        None => (primary, false),
-    }
-}
-
-/// Whether a worker on `mine` may go on although `right` is next: its score is within 10% and no end of a week decides.
-pub fn near(known: &Value, mine: &str, right: &str) -> bool {
-    let at = now();
-    let (Some(mine), Some(right)) = (known.get(mine), known.get(right)) else { return false };
-    soon(right, at).is_none() && !out(mine) && score(mine, at) >= 0.9 * score(right, at)
-}
-
-/// The provider for the next try of a task whose last one failed on `mine`: the one that is next, as each try is a new
-/// worker that reads all again. Where both have about as much left, it stays, or it would go back and forth.
-pub fn after<'a>(known: &Value, mine: &'a str, right: &'a str) -> &'a str {
-    if !mine.is_empty() && near(known, mine, right) && !known.get(mine).is_some_and(rests) { mine } else { right }
-}
-
-/// The name of the provider whose model this is, or empty.
-pub fn provider(model: &str) -> &'static str {
-    Provider::of_model(model).map_or("", Provider::name)
-}
-
 pub fn told(known: &Value) -> String {
     let at = now();
     let one = |(name, each): (&String, &Value)| {
@@ -266,17 +219,6 @@ fn names() -> [&'static str; 3] {
     ALL.map(Provider::name)
 }
 
-/// Whether the user has switched this provider off, for every project on this computer.
-pub fn off(caller: &Caller, name: &str) -> bool {
-    read(caller).get(name).is_some_and(|each| each.is("off"))
-}
-
-/// The provider this agent runs on, where the user has switched it off.
-pub fn switched(caller: &Caller) -> Option<&'static str> {
-    let mine = provider(&climb::ran_on(caller).0);
-    off(caller, mine).then_some(mine)
-}
-
 /// Those that are off.
 pub fn switched_off(caller: &Caller) -> Vec<&'static str> {
     let known = read(caller);
@@ -293,18 +235,6 @@ pub fn instead(caller: &Caller, but: &[&str]) -> String {
     let left: Vec<&str> = names().into_iter().filter(|name| !gone.contains(name) && !but.contains(name)).collect();
     let used: Vec<&str> = left.iter().copied().filter(|name| signed_in(caller, name)).collect();
     if used.is_empty() { left } else { used }.join(" or ")
-}
-
-/// The models of these that can be asked for, as they are named to a manager.
-pub fn models(caller: &Caller, listed: &[&str]) -> Vec<String> {
-    let gone = switched_off(caller);
-    listed.iter().filter(|model| !gone.contains(&provider(model))).map(|model| model.to_string()).collect()
-}
-
-/// The middle model of each provider that is on, as a text names it.
-pub fn middles(caller: &Caller) -> Vec<String> {
-    let named = |model: String| model[..1].to_uppercase() + &model[1..];
-    models(caller, &ALL.map(|app| app.sizes().0)).into_iter().map(named).collect()
 }
 
 fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
@@ -332,15 +262,14 @@ fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
         } else if !each.contains_key("off") {
             each.insert("off".into(), now().into());
         }
-        // It is asked again at once, and an old failure to answer is no news.
+        // It is asked again at once.
         each.shift_remove("asked");
-        each.shift_remove("failing");
     }
     if held.is_none() || write(caller, &known).is_err() {
         return stop("Not switched: the harness's own folder cannot be written from here. The user runs this command in a terminal.");
     }
     caller.say(match off {
-        true => format!("{name} is off for every project on this computer until `agent usage on {name}`. Its agents at work hand in and stop."),
+        true => format!("{name} is off for every project on this computer until `agent usage on {name}`. Nothing new starts on it."),
         false => format!("{name} is on again."),
     });
     Ok(())
@@ -355,24 +284,6 @@ pub fn main(caller: &Caller, words: &[String]) -> i32 {
             let or = |text: String, other: &str| if text.is_empty() { other.into() } else { text };
             let next = if switched_off(caller).is_empty() { or(best(caller, &known, &[]), "any") } else { instead(caller, &[]) };
             caller.say(format!("Use {next}. Left of the week: {}", or(told(&known), "unknown")));
-            if spent::concerns(caller) {
-                let lines = spent::largest(caller, 3, false);
-                if !lines.is_empty() {
-                    caller.say(format!("Largest waste:\n{}", lines.join("\n")));
-                }
-            }
-            0
-        }
-        ["waste"] => {
-            caller.say(spent::largest(caller, 20, false).join("\n"));
-            0
-        }
-        ["waste", "release"] => {
-            caller.say(spent::largest(caller, 3, true).join("\n"));
-            0
-        }
-        ["starts"] => {
-            caller.say(spent::starts().to_string());
             0
         }
         [how @ ("off" | "on"), name] => report(caller, switch(caller, how == "off", name)),

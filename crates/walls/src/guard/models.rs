@@ -479,15 +479,6 @@ fn how_hard(message: &str) -> &'static str {
     }
 }
 
-/// Whether this agent only looks something up itself, or runs on the small model anyway.
-pub(super) fn is_scout(given: &Value, app: Provider) -> bool {
-    let call = Call { given, app, session: Default::default() };
-    let lines = call.session();
-    let head = &lines[..memchr::memchr(b'\n', lines).unwrap_or(lines.len())];
-    let model = call.parent();
-    memmem::find(head, br#""thread_source":"subagent""#).is_some() || Provider::of_model(&model).is_some_and(|maker| model.contains(maker.sizes().1))
-}
-
 /// Whether the app may ask the user about a call, so that "allow" would answer for them. Every command is changed here, so
 /// "ask" means a question for each one. On a machine that cloud-setup.sh noted as thrown away nothing is the user's own
 /// and the app has no mode without questions: there only the modes that hold the agent back on purpose keep asking.

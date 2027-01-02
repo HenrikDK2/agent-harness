@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use std::path::Path;
 
-use crate::checks::{added, answers, findings, firsts, is_style, run, Findings, CANNOT_RUN, DIED, TIMED_OUT, WORDS};
+use crate::checks::{added, answers, bare, findings, firsts, is_style, run, Findings, CANNOT_RUN, DIED, TIMED_OUT, WORDS};
 use crate::copies::{prepare, tail};
 use crate::repo::{event, git_fine, names, quote, Config, Fields, Repo};
 use crate::{stop, Result};
@@ -12,6 +12,8 @@ use crate::{stop, Result};
 const KNOWN: &str = "main-check.json";
 /// So many lines of what is new are printed.
 const SHOWN: usize = 40;
+/// A failure that names no fault is known by so many of its last lines.
+const ENDING: usize = 5;
 
 /// The names as words of a command, in as many groups as the shell can take.
 fn groups(files: &[String]) -> Vec<String> {
@@ -91,40 +93,51 @@ pub(super) fn check(repo: &Repo, task: &Value, path: &Path, base: &str) -> Resul
     if let Some(old) = on_main(repo, task, &config, &mine, &clean, path)? {
         let cwd = path.to_string_lossy();
         let new: Vec<String> = mine.into_iter().filter(|line| !old.iter().any(|old| *old == line.replace(&*cwd, "").trim())).collect();
-        return Ok(said(&new, &text));
+        return Ok(said(&new, &ours, &text));
     }
+    let broken = CANNOT_RUN.contains(&code);
     let there: Vec<String> = files.iter().filter(|file| git_fine(repo.caller, &["cat-file", "-e", &format!("{base}:{file}")], path).is_ok_and(|found| found.status.success())).cloned().collect();
     let targeted = config.check.contains("{files}");
     let key = json!([base, config.check, if targeted { there.clone() } else { Vec::new() }]);
     let file = repo.home.join(KNOWN);
     let known: Value = std::fs::read(&file).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default();
-    let (main_code, theirs) = if known["key"] == key {
-        (known.int("code") as i32, known["problems"].clone())
-    } else if targeted && there.is_empty() {
-        (0, json!({}))
+    let (main_code, theirs, ending) = if known["key"] == key {
+        (known.int("code") as i32, known["problems"].clone(), known["ending"].clone())
+    } else if targeted && there.is_empty() && !broken {
+        (0, json!({}), json!([]))
     } else {
         let (main_code, text) = whole(repo, task, &config, &there, &clean, "check-main")?;
         if main_code == TIMED_OUT {
             return stop(format!("The check does not finish in {} minutes on {} itself, so nothing can land. Report that and stop.", config.timeout_minutes, repo.main));
         }
-        let found = findings(&text, &clean, style).problems;
-        std::fs::write(&file, json!({"key": key, "code": main_code, "problems": found}).to_string())?;
-        (main_code, found)
+        let (found, ending) = (findings(&text, &clean, style).problems, json!(bare(&text, &clean, ENDING)));
+        std::fs::write(&file, json!({"key": key, "code": main_code, "problems": found, "ending": ending}).to_string())?;
+        (main_code, found, ending)
     };
+    if broken && CANNOT_RUN.contains(&main_code) {
+        return stop(format!("The project's check cannot run, on {} itself either (code {code}), so nothing can land:\n{}\nReport that and stop.", repo.main, tail(&text, 12)));
+    }
     if none(&ours) {
-        // It names nothing that could be compared. The same silent failure on main is main's.
-        let same = main_code == code && theirs.as_object().is_none_or(|all| all.is_empty());
+        // It names no fault that could be compared. Main's own failure ends in the same words.
+        let same = main_code == code && bare(&text, path, ENDING).iter().all(|line| ending.as_array().is_some_and(|all| all.contains(&json!(line))));
         return Ok(if same { None } else { Some(format!("The check fails (code {code}):\n{}", tail(&text, 30))) });
     }
-    Ok(said(&added(&ours.problems, &theirs).into_iter().filter(|line| !style.is_some_and(|style| is_style(style, line))).collect::<Vec<_>>(), &text))
+    Ok(said(&added(&ours.problems, &theirs).into_iter().filter(|line| !style.is_some_and(|style| is_style(style, line))).collect::<Vec<_>>(), &ours, &text))
 }
 
-fn said(new: &[String], text: &str) -> Option<String> {
+fn said(new: &[String], all: &Findings, text: &str) -> Option<String> {
     if new.is_empty() {
         return None;
     }
     let more = if new.len() > SHOWN { format!("\n  and {} more", new.len() - SHOWN) } else { String::new() };
     let lines: Vec<String> = new.iter().take(SHOWN).map(|line| format!("  {}", line.chars().take(400).collect::<String>())).collect();
-    let end = if new.len() <= 3 { format!("\nIts last lines:\n{}", tail(text, 25)) } else { String::new() };
+    let end = if new.len() <= 3 {
+        // Without what main has too, which would push out what tells why.
+        let old: std::collections::HashSet<&str> = firsts(&all.problems).map(str::trim).filter(|line| !new.iter().any(|new| new.trim() == *line)).collect();
+        let rest: Vec<&str> = text.lines().filter(|line| !old.contains(line.trim())).collect();
+        format!("\nIts last lines:\n{}", tail(&rest.join("\n"), 25))
+    } else {
+        String::new()
+    };
     Some(format!("The check finds what is not on main:\n{}{more}{end}", lines.join("\n")))
 }

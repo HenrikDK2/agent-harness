@@ -2,10 +2,12 @@
 
 use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
-use super::check::DIED;
+
+// A command that was killed, and not one that found a fault.
+pattern!(pub(crate) DIED, r"signal: (?:9|15)\b|\bexit(?:ed with)? (?:status|code):? (?:137|143|19[3-9]|2[0-4]\d|25[0-5])\b");
 
 /// A kind of problem, as counted.
 macro_rules! bad {
@@ -146,6 +148,13 @@ pub(super) fn same_words(text: &str, cwd: &str) -> String {
     let text = squeeze(&GOOD.replace_all(&text, "")); // `[ 66%]` and `[100%]`
     let text = SPACED.replace_all(&text, "$1").replace("(#)", ""); // Some print the time only of what was slow.
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The last lines that say something, without what differs between two runs.
+pub fn bare(text: &str, cwd: &Path, last: usize) -> Vec<String> {
+    let cwd = cwd.to_string_lossy();
+    let mut all: Vec<String> = lines(text).map(|line| same_words(&ANSI.replace_all(line, ""), &cwd)).filter(|line| !line.is_empty()).collect();
+    all.split_off(all.len().saturating_sub(last))
 }
 
 /// `str.splitlines`.
@@ -303,32 +312,6 @@ fn names_in(line: &str, mut found: impl FnMut(&str, usize, usize) -> bool) -> bo
     })
 }
 
-pub(super) fn style_files(style: &BTreeMap<&str, u64>, files: &[String]) -> Vec<String> {
-    let mut names = BTreeMap::new();
-    for file in files {
-        for end in suffixes(file) {
-            names.entry(end).and_modify(|held| *held = None).or_insert(Some(file.as_str()));
-        }
-    }
-    let tracked: HashSet<&str> = files.iter().map(String::as_str).collect();
-    let mut counts = BTreeMap::new();
-    for (line, count) in style {
-        let mut named = HashSet::new();
-        names_in(line, |word, _, _| {
-            if let Some(file) = tracked.get(word).copied().or_else(|| names.get(word).copied().flatten()) {
-                named.insert(file);
-            }
-            false
-        });
-        for file in named {
-            *counts.entry(file).or_insert(0_u64) += count;
-        }
-    }
-    let mut files: Vec<_> = counts.into_iter().collect();
-    files.sort_by_key(|(file, count)| (std::cmp::Reverse(*count), *file));
-    files.into_iter().map(|(file, count)| format!("- {file} ({count})")).collect()
-}
-
 fn in_name(c: char) -> bool {
     c.is_alphanumeric() || "/._-+@".contains(c)
 }
@@ -344,35 +327,6 @@ fn odd_at(line: &str, start: usize, stop: usize) -> bool {
     matches!(before, "" | "/" | "./") && !after.is_some_and(in_name)
 }
 
-/// Look up printed names when there are many files to check against.
-pub(super) struct FileNames {
-    files: HashSet<String>,
-    ends: HashSet<String>,
-    odd: usize,
-}
-
-impl FileNames {
-    pub fn new(files: Vec<String>) -> Self {
-        let ends: HashSet<String> = files.iter().flat_map(|file| suffixes(file).map(String::from)).collect();
-        let odd = ends.iter().filter(|end| !end.chars().all(in_name)).map(String::len).max().unwrap_or(0);
-        Self { files: files.into_iter().collect(), ends, odd }
-    }
-
-    pub fn contains(&self, file: &str) -> bool {
-        self.files.contains(file)
-    }
-
-    pub fn names(&self, line: &str, tracked: &Self) -> bool {
-        let matches = |word: &str, start, stop| self.ends.contains(word) && !in_longer(line, start, stop, |name| tracked.files.contains(name));
-        names_in(line, matches) || self.odd != 0 && line.char_indices().any(|(start, _)| {
-            let rest = &line[start..];
-            rest.char_indices().map(|(len, _)| len).skip(1).chain([rest.len()]).take_while(|len| *len <= self.odd)
-                .any(|len| self.ends.contains(&rest[..len]) && !rest[..len].chars().all(in_name)
-                    && odd_at(line, start, start + len) && matches(&rest[..len], start, start + len))
-        })
-    }
-}
-
 /// Whether this name is only a part of another file's, one with spaces: `spaces.txt` in `notes with spaces.txt`.
 fn in_longer(line: &str, start: usize, stop: usize, exists: impl Fn(&str) -> bool) -> bool {
     const WORDS: usize = 8;
@@ -385,17 +339,6 @@ fn in_longer(line: &str, start: usize, stop: usize, exists: impl Fn(&str) -> boo
             name.len() > stop - start && name.contains(space) && name.trim() == name && exists(name)
         })
     })
-}
-
-/// The problems of one run that another of the same work has too, as often as both do.
-pub(super) fn shared(one: &Value, other: &Value) -> Value {
-    let less = |a: &Value, b: &Value| a.as_i64().unwrap_or(0).min(b.as_i64().unwrap_or(0));
-    let both = one.as_object().into_iter().flatten().filter_map(|(key, entry)| {
-        let same = other.get(key)?;
-        let kinds: Map<String, Value> = entry[1].as_object()?.iter().map(|(kind, count)| (kind.clone(), less(count, &same[1][kind.as_str()]).into())).collect();
-        Some((key.clone(), json!([less(&entry[0], &same[0]), kinds, entry[2]])))
-    });
-    Value::Object(both.collect())
 }
 
 /// The problems in ours that theirs does not have, or has fewer of.
@@ -422,7 +365,6 @@ pub(crate) fn added(ours: &Value, theirs: &Value) -> Vec<String> {
 /// Each asked line gets one answer. A repeated answer can only answer a repeated question.
 pub(crate) struct Answers {
     pub failed: Vec<String>,
-    pub passed: Vec<String>,
 }
 
 /// None when one got no answer, unless `some` are enough.
@@ -433,29 +375,24 @@ pub(crate) fn answers(asked: &[String], said: &str, cwd: &Path, some: bool) -> O
     }
     let cwd = cwd.to_string_lossy();
     let mut failed = Vec::new();
-    let mut passed = Vec::new();
     for line in lines(&ANSI.replace_all(said, "")) {
         let line = line.trim();
-        let (line, to) = match line.strip_prefix("ok: ") {
-            Some(line) => (line, &mut passed),
-            None => (line, &mut failed),
+        let (line, fails) = match line.strip_prefix("ok: ") {
+            Some(line) => (line, false),
+            None => (line, true),
         };
         if let Some(left) = waiting.get_mut(&same_words(line, &cwd)).filter(|left| **left > 0) {
             *left -= 1;
-            to.push(line.to_string());
+            if fails {
+                failed.push(line.to_string());
+            }
         }
     }
-    (some || waiting.values().all(|left| *left == 0)).then_some(Answers { failed, passed })
+    (some || waiting.values().all(|left| *left == 0)).then_some(Answers { failed })
 }
 
 pub(super) fn strings(list: &Value) -> Vec<String> {
     list.as_array().into_iter().flatten().filter_map(|each| each.as_str().map(String::from)).collect()
-}
-
-/// Each once, the first of it.
-pub(super) fn once(all: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    all.into_iter().filter(|each| seen.insert(each.clone())).collect()
 }
 
 /// The first line of each problem.

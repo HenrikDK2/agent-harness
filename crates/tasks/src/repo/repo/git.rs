@@ -11,16 +11,6 @@ use super::*;
 /// Personal settings that would stop or change what happens here.
 pub const PLAIN: [&str; 4] = ["-c", "merge.ff=true", "-c", "commit.gpgsign=false"];
 
-/// What the user alone can decide. All else is for the manager.
-pub const ONLY: [(&str, &str); 6] = [
-    ("login", "a login or key that only they have"),
-    ("money", "it costs money"),
-    ("publish", "something leaves this computer"),
-    ("delete", "something of theirs is lost for good"),
-    ("files", "their own open or unsaved files"),
-    ("wish", "nothing they ever wrote or showed tells what they want"),
-];
-
 /// What git printed, whatever its exit code. `given` is its input.
 pub fn git_with(caller: &Caller, args: &[&str], cwd: &Path, env: &[(&str, &str)], given: Option<&[u8]>) -> Result<Output> {
     // The project's hooks are for people. They run when main moves, not for the bookkeeping in the copies.
@@ -62,7 +52,6 @@ pub fn git(caller: &Caller, args: &[&str], cwd: &Path) -> Result<String> {
     Ok(decode(&run.stdout).trim_end_matches('\n').to_string())
 }
 
-/// Python's `git(..., fine=True)`.
 pub fn git_fine(caller: &Caller, args: &[&str], cwd: &Path) -> Result<Output> {
     git_with(caller, args, cwd, &[], None)
 }
@@ -94,11 +83,6 @@ pub fn git_file(caller: &Caller, path: &Path, name: &str) -> Result<PathBuf> {
         }
     }
     Ok(self::path(&git(caller, &["rev-parse", "--path-format=absolute", "--git-path", name], path)?))
-}
-
-/// How a printed git command begins.
-pub fn git_in(path: &Path) -> String {
-    format!("git -C {}", quote(&text(path)))
 }
 
 /// `shlex.quote`.

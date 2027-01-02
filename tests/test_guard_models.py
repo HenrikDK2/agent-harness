@@ -180,7 +180,8 @@ class Models(unittest.TestCase):
             self.assertEqual(start("gemini-4-neon", TypeName="scout", **given)["Model"], "flash_lite", given)
         self.assertIsNone(start("gemini-4-neon", TypeName="scout", Model="flash_lite"))
         self.assertIsNone(start("gemini-4-helium", TypeName="research"))
-        self.assertIsNone(start("gemini-4-neon"))
+        self.assertEqual(start("gemini-4-neon")["Model"], "flash")
+        self.assertIsNone(start("gemini-4-helium"))
 
     def test_a_no_before_the_name_is_no_yes(self):
         for words in ("I want you to stop using opus for everything.", "Don't use Opus.", "don’t use opus", "Never take opus for this",
@@ -255,7 +256,7 @@ class Models(unittest.TestCase):
         self.assertEqual((first, second), ("flash", "flash_lite"), done.stderr)
         # Under the strongest, a helper that names none or `inherit` would run on it too.
         inherit = {"Subagents": [{"Prompt": "p"}, {"Prompt": "p", "Model": "inherit"}]}
-        for model, wanted in (("gemini-4-carbon", ["flash", "flash"]), ("gemini-4-neon", None)):
+        for model, wanted in (("gemini-4-carbon", ["flash", "flash"]), ("gemini-4-neon", ["flash", "flash"]), ("gemini-4-helium", None)):
             done = self.raw(json.dumps({"rootConversationId": "r", "conversationId": "r", "modelName": model, "toolCall": {"name": "invoke_subagent", "args": inherit}}))
             swapped = json.loads(done.stdout or "{}").get("overwrite")
             self.assertEqual(swapped and [each["Model"] for each in swapped["Subagents"]], wanted, done.stderr)

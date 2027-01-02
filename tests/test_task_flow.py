@@ -1,102 +1,12 @@
 """The whole way of a wish: added, worked on, checked, reviewed, on main. And what happens when a step fails."""
 
 import json
-import os
-from pathlib import Path
-import subprocess
-import tempfile
-import time
 import unittest
 
-ROOT = Path(__file__).resolve().parent.parent
-AGENT = str(ROOT / "bin/agent")
+from task_case import TaskCase
 
 
-class FlowCase(unittest.TestCase):
-    """A throwaway project whose check finds the word bug in any file."""
-
-    check = "sh check.sh {files}"
-    more = ""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-        base = self.home = Path(self.tmp.name).resolve()
-        self.repo = base / "app"
-        self.repo.mkdir()
-        (base / "tmp").mkdir()  # In place of /tmp, so that no test sweeps the computer's.
-        told = ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "T3CODE_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "CODEX_HOME", "AGENT_ID", "AGENT_MODEL", "AGENT_ROOM")
-        self.env = {key: value for key, value in os.environ.items() if key not in told}
-        self.env.update(HOME=str(base), XDG_CACHE_HOME=str(base / "cache"), GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
-                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t", AGENT_DOOR="1", XDG_RUNTIME_DIR="", AGENT_TEST_TMP=str(base / "tmp"))
-        # Without walls: test_break_in.py tries those.
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        self.write(f"cache/agent-harness-walls/{os.stat('/proc/self/ns/user').st_ino}", f"{boot} no\n", base)
-        # Claude and Google are signed in, and ask the guard. Codex is not there.
-        self.write(".claude.json", "{}", base)
-        self.write(".claude/settings.json", '{"hooks": "agent harness guard"}', base)
-        self.write(".gemini/antigravity-cli/x", "", base)
-        self.write(".gemini/config/hooks.json", '{"hooks": "agent harness guard"}', base)
-        self.left(Claude=60, Google=50)
-        self.git("init", "-q", "-b", "main")
-        self.write("check.sh", '[ $# = 0 ] || ! grep -Hn bug -- "$@" 2>/dev/null | sed "s/^/error: /" | grep .\n')
-        self.write("a.txt", "one\n")
-        self.write("b.txt", "one\n")
-        self.write("live/c.txt", "one\n")
-        self.write(".agent.toml", f'check = "{self.check}"\nworkers = 2\ntimeout_minutes = 1\ndirect = ["live/"]\n{self.more}')
-        self.git("add", ".")
-        self.git("commit", "-qm", "first")
-        self.task("init")
-
-    def call(self, command, cwd=None, who=None, code=0):
-        env = {**self.env, **({"T3CODE_THREAD_ID": who} if who else {})}
-        run = subprocess.run(command, cwd=cwd or self.repo, env=env, capture_output=True, text=True)
-        said = run.stdout + run.stderr
-        if code is not None:
-            self.assertEqual(run.returncode, code, f"{command}\n{said}")
-        return said
-
-    def git(self, *args, **more):
-        return self.call(["git", *args], **more)
-
-    def task(self, *args, **more):
-        return self.call([AGENT, "task", *args], **more)
-
-    def write(self, name, text, cwd=None):
-        file = (cwd or self.repo) / name
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
-
-    def left(self, **weeks):
-        """What each provider has left of its week, as if just asked."""
-        now = time.time()
-        said = {name: {"asked": now, "at": now, "week": week, "hours": None} for name, week in weeks.items()}
-        self.write(".local/state/agent-harness/usage.json", json.dumps(said), self.home)
-
-    def book(self):
-        return json.loads((self.repo / ".git/agent/tasks.json").read_text())
-
-    def one(self, key=1):
-        return next(each for each in self.book()["tasks"] if each["id"] == key)
-
-    def copy(self, key=1):
-        return next((self.home / "cache/agent-harness").glob("app-*")) / str(self.one(key)["slot"])
-
-    def main(self, name):
-        return self.git("show", f"main:{name}")
-
-    def begun(self, *wishes, who="w1"):
-        self.task("add", *wishes, "--new", "Shapes", who="lead")
-        self.task("start", "1", who=who)
-        return self.copy()
-
-    def item(self, number, name, text, who="w1", code=0, key=1):
-        copy = self.copy(key)
-        self.write(name, text, copy)
-        return self.task("done", str(key), str(number), f"wrote {name}", cwd=copy, who=who, code=code)
-
-
-class Flow(FlowCase):
+class Flow(TaskCase):
     def test_a_bundle_goes_all_the_way(self):
         said = self.task("add", "make a", "make b", "--new", "Shapes", who="lead")
         self.assertIn("Claude, model sonnet, effort medium", said)
@@ -255,15 +165,15 @@ class Flow(FlowCase):
 
     def test_live_files(self):
         copy = self.begun("make c")
-        self.write("live/c.txt", "seen live\n")
-        self.write("live/d.txt", "new\n")
-        said = self.task("done", "1", "1", "shaped c", "--live", "live/c.txt", str(self.repo / "live/d.txt"), cwd=copy, who="w1")
+        self.write("content/c.txt", "seen live\n")
+        self.write("content/d.txt", "new\n")
+        said = self.task("done", "1", "1", "shaped c", "--live", "content/c.txt", str(self.repo / "content/d.txt"), cwd=copy, who="w1")
         self.assertIn("Handed in", said)
-        self.write("live/c.txt", "seen live\nand more\n")  # Somebody's later edit stays, unsaved.
+        self.write("content/c.txt", "seen live\nand more\n")  # Somebody's later edit stays, unsaved.
         self.task("pass", "1", who="r1")
-        self.assertEqual((self.main("live/c.txt"), self.main("live/d.txt")), ("seen live\n", "new\n"))
-        self.assertEqual((self.repo / "live/c.txt").read_text(), "seen live\nand more\n")
-        self.assertEqual(self.git("status", "--porcelain"), " M live/c.txt\n")
+        self.assertEqual((self.main("content/c.txt"), self.main("content/d.txt")), ("seen live\n", "new\n"))
+        self.assertEqual((self.repo / "content/c.txt").read_text(), "seen live\nand more\n")
+        self.assertEqual(self.git("status", "--porcelain"), " M content/c.txt\n")
         self.task("quick", "x", who="lead")
         self.assertIn("no live file", self.task("done", "2", "x", "--live", "a.txt", cwd=self.copy(2), who="lead", code=1))
 
@@ -276,7 +186,7 @@ class Flow(FlowCase):
     def test_secrets_stay_out(self):
         copy = self.begun("make a")
         self.write(".env", "KEY=1\n", copy)
-        self.assertIn("look like secrets: .env" if False else "look like secrets", self.item(1, "a.txt", "new\n", code=1))
+        self.assertIn("look like secrets", self.item(1, "a.txt", "new\n", code=1))
         (copy / ".env").unlink()
         self.assertIn("Handed in", self.item(1, "a.txt", "new\n"))
 
@@ -317,8 +227,7 @@ class Flow(FlowCase):
         self.assertIn("Just do the work here", self.task(cwd=other, code=1))
 
 
-class Again(FlowCase):
-    check = "sh check.sh {files}"
+class Again(TaskCase):
     more = 'again = "sh again.sh {problems}"\nstyle = "^error: .*ugly"\n'
 
     def test_main_is_asked_only_for_what_is_new(self):

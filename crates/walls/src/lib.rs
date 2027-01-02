@@ -12,8 +12,6 @@ pub mod hooks;
 pub mod room;
 #[path = "guard/rules.rs"]
 pub mod rules;
-#[path = "guard/waste.rs"]
-pub mod waste;
 
 pub use above::{set_above, Above};
 use above::{daemon, task};

@@ -13,11 +13,13 @@ mod check;
 mod ladder;
 mod land;
 mod lead;
+mod load;
 mod review;
+mod rooms;
 mod worker;
 
 use crate::repo::{words_from, Repo};
-use crate::{stop, Caller, Error, Result};
+use crate::{stop, Caller, Result};
 
 pub const USAGE: &str = r#"agent task                            what to do now
 agent task quick "WHAT"               a small change that you make yourself: gives you a copy of the code, no review
@@ -177,10 +179,3 @@ pub(crate) fn run(caller: &Caller, words: &[String]) -> Result<()> {
     }
 }
 
-/// A fault in reading the list must not look like a wish that is gone.
-pub(crate) fn plain(why: &Error) -> String {
-    match why {
-        Error::Stop(why) | Error::Fault(why) => why.clone(),
-        other => format!("{other:?}"),
-    }
-}

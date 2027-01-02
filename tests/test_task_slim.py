@@ -2,7 +2,7 @@
 
 import json
 import os
-import time
+import unittest
 
 from task_case import TaskCase
 
@@ -13,9 +13,9 @@ NAMED = "delegate_task on claudeWorker"
 class Slim(TaskCase):
     def setUp(self):
         super().setUp()
-        self.home = self.repo.parent
         self.file = self.home / ".t3/userdata/settings.json"
-        self.task("add", "do it", who="lead", brief=True)
+        self.left(Claude=60)
+        self.new("do it")
 
     def settings(self, usual=USUAL, **more):
         entries = {"codex": {"driver": "codex"}, **({"claudeAgent": usual} if usual else {}), **more}
@@ -125,14 +125,6 @@ class Slim(TaskCase):
         self.untouched(AGENT_ROOM=str(self.repo))
         self.assertEqual(self.file.read_bytes(), before)
 
-    def test_a_claude_judge_is_sent_to_it(self):
-        self.settings()
-        self.task("start", "1", who="w1")
-        slot = self.env_cache() / "1"
-        self.write("a.txt", "new\n", slot)
-        self.task("done", "1", "Changed", cwd=slot, who="w1")
-        self.book(lambda book: book["tasks"][0]["tries"][-1].update(model="gpt-6.1-terra"))  # So another provider judges.
-        self.write(".claude/settings.json", '{"hooks": "agent harness guard"}', self.home)
-        left = {"asked": time.time(), "at": time.time(), "week": 50, "hours": 50}
-        self.write(".local/state/agent-harness/usage.json", json.dumps({"Claude": left}), self.home)
-        self.assertIn(f"on Claude: {NAMED}", self.lead())
+
+if __name__ == "__main__":
+    unittest.main()

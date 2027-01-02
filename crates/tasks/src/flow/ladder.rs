@@ -6,7 +6,7 @@ use agent_base::provider::{Provider, ALL};
 use serde_json::Value;
 
 use crate::repo::Fields;
-use crate::{climb, slim, usage, Caller};
+use crate::{slim, usage, who, Caller};
 
 pub(super) struct Pick {
     pub app: Provider,
@@ -34,7 +34,7 @@ pub(super) fn worker(caller: &Caller, task: &Value) -> Pick {
     let known = numbers(caller);
     let fails = task.int("fails");
     let same = Provider::named(task.str("app")).filter(|app| fails == 1 && has_room(caller, &known, *app));
-    let app = same.or_else(|| Provider::named(&usage::best(caller, &known, &[]))).unwrap_or_else(|| climb::mine(caller));
+    let app = same.or_else(|| Provider::named(&usage::best(caller, &known, &[]))).unwrap_or_else(|| who::mine(caller));
     let (middle, _, best) = app.sizes();
     match fails {
         0 => pick(caller, app, middle, "medium"),

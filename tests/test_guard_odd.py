@@ -60,10 +60,8 @@ ODD = [
 class Odd(TaskCase):
     def setUp(self):
         super().setUp()
-        self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE"))}
-        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):
-            note.unlink()
-        self.task("add", "Fix it")
+        self.walled()
+        self.new("Fix it")
 
     def guard(self, hook):
         return subprocess.run([AGENT, "harness", "guard"], input=hook, env=self.env, cwd=self.repo, capture_output=True, timeout=30)

@@ -11,12 +11,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import alone
 
 ROOT = Path(__file__).resolve().parent.parent
-LIMIT = 100  # Seconds a test may take. A class whose tests need more says so with a LIMIT of its own.
+# How tests are made here: few, each with many cases through the real program, on a setup that is there. The runner holds to it.
+LIMIT = 30  # Seconds a test may take. A class whose tests need more says so with a LIMIT of its own, and why.
+MOST = 280  # Tests in all. Is it reached? Put the case into a test with the same setup, or merge two that share one.
 MEMORY = "/dev/shm"  # Each test makes repositories of its own, and a busy disk makes that slow.
 RUN = "agent-tests-"  # What one run's folder is called: all that its tests write lies in it.
 
@@ -75,12 +78,14 @@ def twice(folder):
 
 
 def run(name, folder, held, limit):
+    """Its name, exit code, output and seconds."""
+    began = time.monotonic()
     try:
         done = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=ROOT / "tests", capture_output=True, text=True, timeout=limit,
                               env={**os.environ, "TMPDIR": f"{folder}/"}, pass_fds=(held,))  # The test holds the folder too, should this run be killed.
-        return name, done.returncode, done.stderr
+        return name, done.returncode, done.stderr, time.monotonic() - began
     except subprocess.TimeoutExpired:
-        return name, 1, f"hangs: stopped after {limit} seconds"
+        return name, 1, f"hangs: stopped after {limit} seconds", time.monotonic() - began
 
 
 def main(words):
@@ -89,18 +94,23 @@ def main(words):
         print(f"FAIL defined twice in one class, so only the later one runs: {', '.join(doubled)}")
         return 1
     found = [(name, limit) for name, limit in names(unittest.defaultTestLoader.discover(str(ROOT / "tests"))) if not words or any(word in name for word in words)]
+    if not words and len(found) > MOST:
+        print(f"FAIL {len(found)} tests, more than {MOST}: put new cases into a test that has the setup already, or merge two that share one")
+        return 1
     with run_folder(MEMORY if os.access(MEMORY, os.W_OK) else tempfile.gettempdir()) as (folder, held):
         with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
             results = list(pool.map(lambda test: run(test[0], folder, held, test[1]), found))
         # A busy computer makes some tests run out of time. A real fault also fails alone.
-        again = [run(name, folder, held, max(3 * LIMIT, limit)) for (name, limit), (_, code, _) in zip(found, results) if code]
-    failed = [(name, said) for name, code, said in again if code]
-    if passed := [name for name, code, _ in again if not code]:
+        again = [run(name, folder, held, limit) for (name, limit), (_, code, *_) in zip(found, results) if code]
+    failed = [(name, said) for name, code, said, _ in again if code]
+    if passed := [name for name, code, *_ in again if not code]:
         print(f"passed only when run alone: {', '.join(passed)}")
-    if skipped := [name for name, code, said in results if not code and "skipped=" in said]:
+    if skipped := [name for name, code, said, _ in results if not code and "skipped=" in said]:
         print(f"skipped, for this computer lacks what they need: {', '.join(skipped)}")
     for name, said in failed:
         print(f"FAIL {name}\n{said[-1800:]}\n")
+    slowest = sorted(results, key=lambda each: -each[3])[:5]
+    print(f"slowest: {', '.join(f'{name} {seconds:.0f}s' for name, _, _, seconds in slowest)}; {sum(each[3] for each in results):.0f}s in all")
     print(f"{len(found) - len(failed)} of {len(found)} tests passed")
     return 1 if failed or not found else 0
 

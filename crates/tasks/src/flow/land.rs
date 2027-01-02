@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::book::{all_done_name, find, find_mut, items, left};
 use super::{check, worker};
-use crate::copies::{conflicts, git_ok};
+use crate::copies::{conflicts, git_ok, hand_over};
 use crate::landing::{blobs, forward};
 use crate::repo::{decode, dirty, event, git, git_file, git_fine, names, now, text, Fields, Repo};
 use crate::{stop, Result};
@@ -88,6 +88,10 @@ pub(super) fn put_on_main(repo: &Repo, task: &Value, path: &Path) -> Result<Land
             Ok(ready) => ready,
             Err(why) => return Ok(Landed::Held(why)),
         };
+        let lost = hand_over(repo, path)?;
+        if !lost.is_empty() {
+            return Ok(Landed::Held(format!("commits inside submodule {} are only in {}. Push them from there, then land again.", lost.join(", "), text(path))));
+        }
         let moved = forward(repo, path, &commit, &base, &ready)?;
         if moved.status.success() {
             return Ok(Landed::Yes(commit));

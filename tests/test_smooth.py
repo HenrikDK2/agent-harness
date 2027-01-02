@@ -29,10 +29,8 @@ class Hooked(TaskCase):
 
     def setUp(self):
         super().setUp()
-        self.env = {name: value for name, value in self.env.items() if not name.startswith(("AGENT_", "CLAUDE", "CODEX", "T3CODE"))}
-        for note in Path(self.env["XDG_CACHE_HOME"]).glob("agent-harness-walls/*"):  # Here the walls are real.
-            note.unlink()
-        self.task("add", "Fix it")
+        self.walled()
+        self.new("Fix it")
 
 
 class Leftovers(Hooked):
@@ -84,11 +82,11 @@ class Memory(TaskCase):
     def test_no_new_worker_while_programs_stand_still_for_memory(self):
         self.write(".agent.toml", 'check = ""\nworkers = 9\n')
         self.git("commit", "-qam", "settings")
-        self.task("add", *(f"Change number {key}" for key in range(1, 6)))
+        self.new(*(f"Change number {key}" for key in range(1, 6)))
         for key in range(1, 4):
             self.begin(key, f"w{key}")
-        pressure = Path(self.tmp.name) / "pressure"
-        self.env["AGENT_TEST_PRESSURE"] = str(pressure)
+        pressure = self.home / "memory"
+        self.env["AGENT_TEST_PRESSURE"] = str(self.home)
         offered = lambda: "task start 4" in self.task(who="lead")
         for full, expected in (("0.00", True), ("5.00", False)):
             pressure.write_text(f"some avg10=9.00 avg60=9.00 avg300=1.00 total=1\nfull avg10=9.00 avg60={full} avg300=1.00 total=1\n")
@@ -97,13 +95,14 @@ class Memory(TaskCase):
 
 class Zombies(TaskCase):
     def test_what_a_check_run_adopts_and_dies_is_collected(self):
-        # The check leaves an orphan that dies, and then looks for a dead child of the process that runs it.
+        # The check leaves an orphan that dies, and after the five seconds between two looks it looks for a dead child of the process that runs it.
         looked = Path(self.tmp.name) / "looked"
         look = f"ps -o stat= --ppid $PPID | awk '/^Z/{{n++}} END {{print n+0}}' >{looked}"
-        self.write("check.sh", f"(sleep 0.2 &)\nsleep 7\n{look}\n")
+        self.write("check.sh", f"(sleep 0.2 &)\nsleep 6\n{look}\n")
         self.git("commit", "-qam", "check looks for zombies")
-        self.task("add", "Fix it")
-        self.finish()
+        self.new("Fix it")
+        self.begin()
+        self.item(1, "a.txt", "x\n")
         self.until(lambda: looked.exists() and looked.read_text())
         self.assertEqual(looked.read_text(), "0\n")
 

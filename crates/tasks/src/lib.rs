@@ -1,114 +1,26 @@
-//! `agent task` and `agent usage`. The list and what its manager does, the work on one task, and the repository.
-
-#![allow(dead_code, unused_variables)]
+//! `agent task` and `agent usage`: the bundles of wishes and the work on them, and the repository.
 
 pub use agent_base::sys;
-pub use agent_walls::{room, waste};
 
 pub mod command;
-pub(crate) mod flow;
-#[path = "list/add.rs"]
-pub(crate) mod add;
-#[path = "list/group/mod.rs"]
-pub(crate) mod group;
-#[path = "work/again.rs"]
-pub mod again;
-#[path = "work/brief.rs"]
-pub(crate) mod brief;
-#[path = "work/climb.rs"]
-pub(crate) mod climb;
-#[path = "work/claim.rs"]
-pub(crate) mod claim;
-#[path = "list/control.rs"]
-pub(crate) mod control;
-#[path = "work/done.rs"]
-pub(crate) mod done;
-#[path = "work/layout.rs"]
-pub(crate) mod layout;
-#[path = "work/own.rs"]
-pub(crate) mod own;
-#[path = "work/give_back.rs"]
-pub(crate) mod give_back;
-#[path = "list/open.rs"]
-pub(crate) mod open;
-#[path = "work/proof.rs"]
-pub(crate) mod proof;
-#[path = "list/printed.rs"]
-pub(crate) mod printed;
-#[path = "list/kept.rs"]
-pub(crate) mod kept;
-#[path = "list/read.rs"]
-pub(crate) mod read;
-#[path = "list/refactor.rs"]
-pub mod refactor;
-#[path = "list/doubles.rs"]
-pub mod doubles;
-#[path = "list/unify.rs"]
-mod unify;
-#[path = "list/repair.rs"]
-pub(crate) mod repair;
-#[path = "list/people.rs"]
-pub mod people;
-#[path = "list/screen.rs"]
-pub(crate) mod screen;
-#[path = "list/slim.rs"]
-pub(crate) mod slim;
-#[path = "list/answer.rs"]
-pub(crate) mod answer;
-#[path = "list/show.rs"]
-pub(crate) mod show;
-#[path = "work/measure.rs"]
-pub(crate) mod measure;
-#[path = "work/parts.rs"]
-pub(crate) mod parts;
-#[path = "work/faults.rs"]
-pub(crate) mod faults;
-#[path = "work/start.rs"]
-pub(crate) mod start;
-#[path = "list/steps.rs"]
-pub(crate) mod steps;
-#[path = "list/unjudged.rs"]
-pub(crate) mod unjudged;
-#[path = "list/wishes.rs"]
-pub(crate) mod wishes;
-#[path = "list/wrap.rs"]
-pub(crate) mod wrap;
-
-#[path = "list/titles.rs"]
-pub mod titles;
-#[path = "work/builder.rs"]
-pub mod builder;
-#[path = "work/checks.rs"]
-pub mod checks;
+mod flow;
+#[path = "repo/repo.rs"]
+mod repo;
 #[path = "repo/copies.rs"]
 pub mod copies;
-#[path = "list/judge.rs"]
-pub mod judge;
 #[path = "repo/landing.rs"]
-pub mod landing;
-#[path = "work/outlive.rs"]
-pub mod outlive;
-#[path = "list/problems.rs"]
-pub mod problems;
-#[path = "list/stuck.rs"]
-pub mod stuck;
-#[path = "work/outline.rs"]
-pub mod outline;
-#[path = "work/real.rs"]
-pub mod real;
-#[path = "repo/repo.rs"]
-pub mod repo;
-#[path = "list/results.rs"]
-pub mod results;
+mod landing;
+#[path = "work/checks.rs"]
+pub mod checks;
+#[path = "work/group.rs"]
+mod group;
 #[path = "list/setup.rs"]
-pub mod setup;
-#[path = "list/spent.rs"]
-pub mod spent;
+mod setup;
+#[path = "list/slim.rs"]
+mod slim;
 #[path = "list/usage.rs"]
-pub mod usage;
-#[path = "work/web.rs"]
-pub mod web;
-#[path = "list/workflows.rs"]
-pub mod workflows;
+mod usage;
+#[path = "list/who.rs"]
+mod who;
 
 pub use command::*;

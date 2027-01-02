@@ -5,10 +5,9 @@ use std::fs::{self, File};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
-use super::places::{path_of, text, words_of};
+use super::places::{text, words_of};
 use super::processes::stat;
 use super::walls::NOTES;
-use super::watch::Watched;
 
 const NS_GET_PARENT: libc::c_ulong = 0xb702;
 
@@ -73,10 +72,9 @@ pub fn below_this(mut pid: i32) -> bool {
     pid == own
 }
 
-/// What the daemon keeps of a room that asks to be watched, read from the process itself.
-pub fn registered(pid: i32, args: &[Vec<u8>]) -> Option<Watched> {
-    let [_, _, gitdir, slots] = args else { return None };
-    Some(Watched::new(pid, &path_of(gitdir), path_of(slots)))
+/// Whether this is how a room makes itself known.
+pub fn registers(args: &[Vec<u8>]) -> bool {
+    args.len() == 4
 }
 
 /// The environment of an `agent task` from a room: that of the process that made the room, with its agent. Nobody

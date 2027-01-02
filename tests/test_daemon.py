@@ -164,7 +164,7 @@ class Daemon(unittest.TestCase):
         self.assertEqual(second.call(), 0)
         with open(self.folder / ".git/agent/tasks.lock", "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)  # Whatever writes the list waits for this.
-            first.send(f"{AGENT} task add Fix --as small")
+            first.send(f"{AGENT} task add Fix --new Fix")
             self.assertFalse(first.answered(1), "it did not wait")
             for line in (f"{AGENT} find one", f"{AGENT} read a.txt", f"{AGENT} task show"):
                 self.assertEqual(second.call(line, 5), 0, line)
