@@ -49,7 +49,7 @@ agent task gone ID                    its worker has ended without a word: the n
 agent task land ID                    put it on main now: after the user's own edits were in the way
 agent task drop ID [N] "USER'S WORDS" the user no longer wants it
 agent task pause "USER'S WORDS" [--finish]   stop all work, or with --finish only start nothing new
-agent task resume                     go on
+agent task resume [--only ID...]      go on. --only: these bundles and new wishes, and the others stay paused
 agent task open "USER'S WORDS" -- COMMAND...   open for the user what they asked to see, on their screen. Only the lead
 agent task art                        how to make something to be looked at: outline first
 agent task show [ID]                  all bundles, or everything about one
@@ -109,7 +109,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "land", action: review::land, takes: (1, 1), options: &[] },
     Command { name: "drop", action: lead::drop, takes: (2, 3), options: &[] },
     Command { name: "pause", action: lead::pause, takes: (1, 1), options: &["--finish!"] },
-    Command { name: "resume", action: lead::resume, takes: (0, 0), options: &[] },
+    Command { name: "resume", action: lead::resume, takes: (0, 0), options: &["--only+"] },
     Command { name: "open", action: open::open, takes: (2, MANY), options: &[] },
     Command { name: "art", action: worker::art, takes: (0, 0), options: &[] },
     Command { name: "show", action: lead::show, takes: (0, 1), options: &[] },

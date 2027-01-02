@@ -193,7 +193,7 @@ fn put(task: &mut Value, wish: &Wish, before: &Value) {
 
 /// Whether nobody knows this bundle yet but the program, so that its wishes can still go elsewhere.
 fn loose(task: &Value) -> bool {
-    let untouched = task.str("state") == "waiting" && ["quick", "tries", "after", "fixed", "found", "notes", "fault", "fails"].iter().all(|key| !task.is(key));
+    let untouched = task.str("state") == "waiting" && ["quick", "tries", "after", "fixed", "found", "notes", "fault", "fails", "held"].iter().all(|key| !task.is(key));
     untouched && task.list("items").iter().all(|item| item.str("state") == "open" && item.is("size"))
 }
 

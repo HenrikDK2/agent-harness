@@ -36,6 +36,8 @@ fn go(repo: &Repo, what: &str, id: i64) -> String {
 struct Open {
     at_work: Vec<String>,
     waits: Vec<String>,
+    /// Paused, while others go on.
+    held: Vec<String>,
     later: Vec<String>,
     todo: Vec<String>,
 }
@@ -99,6 +101,9 @@ pub(super) fn screen(repo: &Repo) -> Result<()> {
     if !open.waits.is_empty() {
         caller.say(format!("WAITS for a free place: {}", open.waits.join(", ")));
     }
+    if !open.held.is_empty() {
+        caller.say(format!("PAUSED by the user, start none of them: {}\n  Together with more: agent task resume --only ID...   All, on the user's word: agent task resume", open.held.join(", ")));
+    }
     if !open.later.is_empty() {
         caller.say(format!("LATER, by itself: {}", open.later.join(", ")));
     }
@@ -116,7 +121,8 @@ fn open(repo: &Repo, book: &Value) -> Open {
     let caller = repo.caller;
     let (mut at_work, mut todo, mut later) = (Vec::new(), Vec::new(), Vec::new());
     let mut free = if book.is("paused") { 0 } else { places(repo, book) };
-    let mut waits = Vec::new();
+    let (mut waits, mut held) = (Vec::new(), Vec::new());
+    let all_stand = repo.slots.join("paused").exists(); // Not with `--finish`: then reviews go on too.
     for task in book.list("tasks") {
         let (id, name) = (task.id(), called(task));
         match task.str("state") {
@@ -127,8 +133,10 @@ fn open(repo: &Repo, book: &Value) -> Open {
                 let now = if handing_in(repo, id) { ", handing in" } else { "" };
                 at_work.push(format!("  {name}: {}since {}{of}{now}", if on.is_empty() { on } else { format!("{on}, ") }, ago(last.num("at"))));
             }
+            "waiting" | "review" | "ready" if task.is("held") => held.push(name),
             "waiting" if held_by(book, task).is_some() => later.push(format!("{name} after {}", held_by(book, task).map_or(0, Fields::id))),
             "waiting" if free == 0 => waits.push(name),
+            "review" | "ready" if all_stand => waits.push(name),
             "waiting" => {
                 free -= 1;
                 let why = match task.int("fails") {
@@ -146,7 +154,7 @@ fn open(repo: &Repo, book: &Value) -> Open {
             _ => {}
         }
     }
-    Open { at_work, waits, later, todo }
+    Open { at_work, waits, held, later, todo }
 }
 
 pub(super) fn add(repo: &Repo, words: &Words) -> Result<()> {
@@ -308,9 +316,20 @@ pub(super) fn pause(repo: &Repo, words: &Words) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn resume(repo: &Repo, _: &Words) -> Result<()> {
+/// All goes on, or only these bundles and what is wished from now on.
+pub(super) fn resume(repo: &Repo, words: &Words) -> Result<()> {
     only_lead(repo, "resumes the work")?;
+    let only = words.all("--only").iter().map(|id| id.parse().or_else(|_| stop(format!("'{id}' is no number of a bundle.")))).collect::<Result<Vec<i64>>>()?;
     repo.change(|book| {
+        for id in &only {
+            find(book, *id)?;
+        }
+        for task in book.list_mut("tasks") {
+            let held = !only.is_empty() && !only.contains(&task.id()) && !task.is("quick") && !matches!(task.str("state"), "accepted" | "dropped");
+            if held || task.is("held") {
+                task["held"] = held.into();
+            }
+        }
         book["paused"] = "".into();
         book["stopped"] = json!([]);
         Ok(())

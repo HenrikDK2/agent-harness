@@ -118,7 +118,7 @@ pub(super) fn handing_in(repo: &Repo, id: i64) -> bool {
 
 /// Whether wishes can still join this bundle.
 pub(super) fn joinable(repo: &Repo, task: &Value) -> bool {
-    !task.is("quick") && matches!(task.str("state"), "waiting" | "running") && left(task) < MOST && !handing_in(repo, task.id())
+    !task.is("quick") && !task.is("held") && matches!(task.str("state"), "waiting" | "running") && left(task) < MOST && !handing_in(repo, task.id())
 }
 
 /// Those that this one starts after.

@@ -45,6 +45,9 @@ pub(super) fn take(repo: &Repo, id: i64) -> Result<()> {
         if !paused.is_empty() {
             return stop(format!("The user paused all work: \"{paused}\". Report that and stop."));
         }
+        if task.is("held") {
+            return stop(format!("The user paused bundle {id}, and lets others go on. Report that and stop."));
+        }
         if free == 0 && !task.is("quick") {
             return stop("As many workers as the project allows are at work. Report that and stop: the lead starts you later.");
         }
