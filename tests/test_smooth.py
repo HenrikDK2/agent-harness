@@ -81,39 +81,46 @@ class Scopes(Hooked):
 
 
 class Turns(TaskCase):
-    """Any number of agents write code. What builds or tests goes one after another, for the whole computer."""
+    """Any number of agents write code. For workers one builder builds; what others build goes one after another, for the whole computer."""
 
-    def start(self, key, command):
-        words = [AGENT, "room", "run", str(self.repo / ".git"), "", command]
-        running = subprocess.Popen(words, cwd=self.copy(key), env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    def start(self, place, command):
+        words = [AGENT, "room", "run", str((self.repo if place == self.copy(1) else place) / ".git"), "", command]
+        running = subprocess.Popen(words, cwd=place, env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.addCleanup(running.stdout.close)
         self.addCleanup(running.wait)
         self.addCleanup(running.kill)
         return running
 
     def test_builds_wait_for_their_turn_and_all_else_does_not(self):
-        self.new("One", "Two")
-        for key in (1, 2):
-            copy = self.begin(key, f"w{key}")
-            self.write("bin/cargo", f"#!/bin/sh\necho {key} >> {self.home}/order\n", copy)
-            self.write("bin/run", '#!/bin/sh\nexec "$@"\n', copy)
+        self.new("One")
+        copy, other = self.begin(1, "w1"), self.home / "other"
+        self.git("clone", "-q", str(self.repo), str(other))
+        for key, place in enumerate((self.repo, other, copy), 1):
+            self.write("bin/cargo", f"#!/bin/sh\necho {key} >> {self.home}/order\n", place)
+            self.write("bin/run", '#!/bin/sh\nexec "$@"\n', place)
             for name in ("cargo", "run"):
-                (copy / "bin" / name).chmod(0o755)
+                (place / "bin" / name).chmod(0o755)
+        for command in ("bin/cargo test", "bin/run bin/cargo build", "bin/cargo run", "cd . && nice bin/cargo clippy"):
+            refused = self.start(copy, command)
+            self.assertIn(f"agent task build '{command}'", refused.communicate()[0])
+            self.assertEqual(refused.returncode, 2, command)
+        self.assertEqual(self.start(copy, "bin/cargo test --help").wait(), 0)
+        (self.home / "order").unlink()
         line = self.home / "cache/agent-harness/builds"
         line.mkdir(parents=True, exist_ok=True)
         with open(line / "turn-1", "w") as first, open(line / "turn-2", "w") as second:
             for turn in (first, second):
                 fcntl.flock(turn, fcntl.LOCK_EX)
-            for command in ("bin/cargo test", "bin/run bin/cargo build", "cd . && nice ../2/bin/run bin/cargo clippy"):
-                waits = self.start(2, command)
+            for command in ("bin/cargo test", "bin/run bin/cargo build", "cd . && nice ../other/bin/run bin/cargo clippy"):
+                waits = self.start(other, command)
                 self.assertIn("your place in the line is kept", waits.communicate()[0], command)
                 self.assertEqual(waits.returncode, 75, command)
             for command in ("echo cargo test", "bin/cargo run", "bin/cargo test --help", f"bin/cargo test && {AGENT} task done --help; true"):
-                self.assertEqual(self.start(1, command).wait(), 0, command)
+                self.assertEqual(self.start(self.repo, command).wait(), 0, command)
             (self.home / "order").unlink()
-            later = self.start(1, "bin/cargo test")
+            later = self.start(self.repo, "bin/cargo test")
             self.until(lambda: list(line.glob("wait-*")))
-            sooner = self.start(2, "bin/cargo test && bin/cargo build")  # It asked first, and came back.
+            sooner = self.start(other, "bin/cargo test && bin/cargo build")  # It asked first, and came back.
             self.until(lambda: len(list(line.glob("wait-*"))) == 2)
             fcntl.flock(first, fcntl.LOCK_UN)
             self.assertEqual((sooner.wait(), later.wait()), (0, 0))

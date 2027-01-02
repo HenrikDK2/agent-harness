@@ -40,6 +40,22 @@ pub(super) fn slots(gitdir: &Path, caches: &Path) -> PathBuf {
     caches.join("agent-harness").join(format!("{of}-{:02x}{:02x}{:02x}{:02x}", sum[0], sum[1], sum[2], sum[3]))
 }
 
+/// The folder that a command works in: where it starts, or the copy that it goes to first, as an app may start each command
+/// in the same place.
+pub(super) fn begins_in(slots: &Path, command: &[u8]) -> PathBuf {
+    let here = std::env::current_dir().unwrap_or_default();
+    let said = String::from_utf8_lossy(command);
+    let Some(rest) = said.trim_start().strip_prefix("cd ").map(str::trim_start).filter(|_| !here.starts_with(slots)) else { return here };
+    let to = match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next(),
+        _ => rest.split(|c: char| c.is_whitespace() || ";&|".contains(c)).next(),
+    };
+    let home = std::env::var("HOME").unwrap_or_default();
+    let to = to.unwrap_or_default();
+    let to = ["~/", "$HOME/", "${HOME}/"].iter().find_map(|start| to.strip_prefix(start)).map_or(PathBuf::from(to), |rest| Path::new(&home).join(rest));
+    if to.starts_with(slots) { to } else { here }
+}
+
 /// The temporary folder of the copy that `here` is in, or of all else of this project.
 pub(super) fn temporary_of(slots: &Path, here: &Path) -> PathBuf {
     let name = here.strip_prefix(slots).ok().and_then(|below| below.components().next()).map(|first| first.as_os_str().to_string_lossy().into_owned());

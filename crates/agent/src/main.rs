@@ -64,6 +64,8 @@ pub fn command(args: &[Vec<u8>]) -> i32 {
         // Switching a provider writes where a room cannot: through its door.
         b"usage" if args.len() > 1 => room::door(args).unwrap_or_else(|| task_here(args)),
         b"usage" => task_here(args),
+        // A part of the builder: it outlives the daemon, so it runs here.
+        b"__alone" => task::run(args, std::process::id() as i32),
         b"room" => room::main(&args[1..]),
         b"__disk" => task::Caller::own().map_or(0, |caller| task::copies::disk::run(&caller)),
         b"harness" => harness::run(args),

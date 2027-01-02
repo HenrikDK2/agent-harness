@@ -7,8 +7,18 @@ use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-/// Where the temporary files of this computer are.
+/// Where the scratch files of the work are. Not in /tmp, which many computers empty when they start: a worker goes on after
+/// that, and needs what it had.
 pub fn root() -> PathBuf {
+    let lasting = PathBuf::from("/var/tmp");
+    let passing = passing();
+    // The sticky folder that all may write to, as /tmp is one. Else, as on a small machine, what there is.
+    let open = fs::metadata(&lasting).is_ok_and(|about| about.is_dir() && about.mode() & 0o1002 == 0o1002);
+    if passing == Path::new("/tmp") && open { lasting } else { passing }
+}
+
+/// Where sockets and other things are that end with what made them.
+pub fn passing() -> PathBuf {
     // Only the build that the tests run has this.
     #[cfg(feature = "for-tests")]
     if let Some(test) = std::env::var_os("AGENT_TEST_TMP") {

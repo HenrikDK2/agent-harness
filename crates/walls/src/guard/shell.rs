@@ -191,6 +191,9 @@ fn in_a_copy(command: &str, folder: &Path, copies: &Path) -> Option<Vec<u8>> {
         number && *each != copies && each.starts_with(copies)
     })?;
     let link = fs::read(join(top, ".git")).ok()?;
+    if let Some(why) = shared_pile(command).or_else(|| lost_at_boot(command)) {
+        return Some(why.as_bytes().to_vec());
+    }
     let named = &link[memchr::memmem::find(&link, b"gitdir: ")? + 8..];
     let named = named[..memchr::memmem::find(named, b"gitdir: ").unwrap_or(named.len())].trim_ascii();
     let book = book(&join(&parent(&parent(&child(Path::new("."), named))), "agent/tasks.json"))?;
@@ -208,6 +211,38 @@ fn in_a_copy(command: &str, folder: &Path, copies: &Path) -> Option<Vec<u8>> {
     }
     let feel = feel.join(b", ".as_slice());
     Some([b"The user wants only the feel of ".as_slice(), &feel, b": nobody matches, compares with or copies it. The words of your task say what it has to be like."].concat())
+}
+
+/// All copies have one stash together: what one worker puts there, another one takes.
+pub(super) fn shared_pile(command: &str) -> Option<&'static str> {
+    let inner = crate::rules::commands(command, 0).map(|(all, _)| all).unwrap_or_default();
+    let inner = inner.iter().map(|each| crate::rules::without_wrappers(crate::rules::bare(each)).iter().map(|word| word.1.clone().unwrap_or_else(|| word.0.clone())).collect::<Vec<String>>());
+    begins(command).into_iter().map(|found| split(found).unwrap_or_default()).chain(inner).any(|words| {
+        let mut rest = words.iter().skip(1).map(String::as_str);
+        let mut verb = rest.next();
+        while let Some(option) = verb.filter(|word| word.starts_with('-')) {
+            if option == "-C" || option == "-c" {
+                rest.next();
+            }
+            verb = rest.next();
+        }
+        words.first().is_some_and(|word| word == "git") && verb == Some("stash") && !matches!(rest.next(), Some("list" | "show"))
+    })
+    .then_some("All workers share one `git stash`, so another one would get your changes, or you theirs. Put them aside as a commit in your copy (git commit -am aside), or as a file: git diff > $TMPDIR/aside.patch")
+}
+
+/// What is written straight into /tmp is gone when the computer starts again.
+fn lost_at_boot(command: &str) -> Option<&'static str> {
+    let bytes = command.as_bytes();
+    memchr::memmem::find_iter(bytes, b"/tmp/").any(|at| {
+        // Not /var/tmp, and not where an app or the harness itself keeps something.
+        let before = command.get(..at).unwrap_or_default();
+        let own = before.ends_with(|c: char| is_word(c) || matches!(c, '/' | '.' | '}')) || command[at..].starts_with("/tmp/agent-");
+        let before = before.trim_end_matches(['\'', '"']).trim_end_matches(is_space);
+        let word = before.rsplit(|c| is_space(c) || matches!(c, ';' | '&' | '|')).next().unwrap_or_default();
+        !own && (before.ends_with('>') || matches!(word, "tee" | "mkdir" | "-p" | "-o" | "--output" | "--out" | "touch" | "-a"))
+    })
+    .then_some("/tmp is emptied when the computer starts, and this would be lost. Write it to $TMPDIR instead, which is yours until your bundle is over.")
 }
 
 /// Whether the command only saves or moves files with git.
@@ -328,6 +363,11 @@ pub(super) fn refuse_command(command: &str, folder: &Path) -> Option<Vec<u8>> {
         let forced = |word: &str| short_flag(word, &['f']) || word.starts_with("--force");
         if verb == "push" && any(&|word| forced(word) || word.starts_with('+')) {
             return Some(b"Never a forced push: it deletes what others pushed. Bring in what is there and push normally.".to_vec());
+        }
+        if verb == "stash" && real(&at).starts_with(&copies) {
+            if let Some(why) = shared_pile(found) {
+                return Some(why.as_bytes().to_vec());
+            }
         }
         if checkout_of(&real(&at), &copies).is_none() {
             continue;

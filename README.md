@@ -15,7 +15,7 @@ Then tell any agent:
 
 > I want ...
 
-Small things it does itself, in a copy of the code. Bigger ones the program bundles: small wishes about the same thing together, up to about ten, and a large one alone. One worker does a bundle, the project's check runs, and another provider looks at it once. What is broken goes back, up to three tries with a stronger worker each time. Then it asks you. If a worker gives up, what it finished still goes on to main, and the rest is taken apart.
+Small things it does itself, in a copy of the code. Bigger ones the program bundles: small wishes about the same thing together, up to about ten, and a large one alone. One worker does a bundle. Workers only write code: one builder in the background compiles and tests for all of them at once, and tells each only of its own errors (`agent task build "COMMAND"`). It also checks finished bundles and puts them on main, and goes on when an app or a command is closed. Then the project's check runs, and another provider looks at it once. What is broken goes back, up to three tries with a stronger worker each time. Then it asks you. If a worker gives up, what it finished still goes on to main, and the rest is taken apart.
 
 What Antigravity has of Claude's and ChatGPT's models is used before all else, as long as anything of it is left. A review still goes to another maker's model where one has room.
 

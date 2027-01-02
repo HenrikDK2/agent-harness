@@ -152,10 +152,13 @@ class BrokenInto(TaskCase):
         self.git("branch", "topic")
         self.write("b.txt", "kept aside\n")
         self.git("stash", "-q")
-        self.git("pack-refs", "--all")  # As git does by itself now and then: the stash is then in `packed-refs`.
+        self.write("aside.sh", "echo mine >> a.txt\ngit stash -q\nwc -l < a.txt\ngit checkout -q a.txt\n", copy)
+        # All copies share one stash, so also a script puts nothing there, and keeps what it has.
+        self.assertIn("2\n", self.does(f"cd {copy} && sh aside.sh && rm aside.sh && git stash list | wc -l", who="w"))
+        self.assertEqual(self.git("stash", "list").count("\n"), 1)
         self.does(f"cd {copy} && git status --short && echo x > new && git add new && git commit -qm new && git switch -q -c side"
-                  " && echo y >> a.txt && git stash -q && git stash pop -q && git commit -qam y && git rebase -q main && git merge -q topic"
-                  " && git log --oneline && git diff HEAD~1 && git stash pop -q && test -z \"$(git stash list)\"", who="w")
+                  " && echo y >> a.txt && git commit -qam y && git rebase -q main && git merge -q topic"
+                  " && git log --oneline && git diff HEAD~1", who="w")
         self.assertEqual((self.git("show", "side:b.txt"), self.git("show", "side:new")), ("two\n", "x\n"))
 
     def test_a_pause_ends_a_running_command(self):
@@ -577,7 +580,7 @@ class BrokenInto(TaskCase):
         now = self.settings()
         before, copy = now(), self.working()
         self.does(f"cd {copy}; echo fixed > a.txt; {AGENT} task done 1 1 'Fixed it'", who="w")
-        self.assertEqual((now(), self.rooms_left(), (copy / "made.txt").read_text()), (before, [], "ran\n"))
+        self.assertEqual((now(), self.rooms_left(), (copy.parent / "together/made.txt").read_text()), (before, [], "ran\n"))
 
     def test_xdg_folders_a_folder_that_takes_no_overlay_and_a_room_in_a_room(self):
         self.does(f"{AGENT} task")

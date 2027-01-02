@@ -6,11 +6,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::book::{add_items, also_after, find, find_mut, held_by, joinable, name_of, new_bundle, MOST};
-use crate::repo::{event, Fields, Repo};
+use crate::repo::{event, now, Fields, Repo};
 use crate::{stop, Result};
 
 /// How much of a bundle a wish takes, of `MOST`.
 const SIZES: [(&str, usize); 3] = [("small", 1), ("medium", 4), ("large", MOST)];
+/// Minutes that one wish of a size takes at most. What took longer was of the next one.
+const MINUTES: [(&str, f64); 3] = [("small", 20.0), ("medium", 75.0), ("large", f64::MAX)];
+/// What was too much for one worker took as long as a large one.
+const TOO_MUCH: f64 = 120.0;
+/// So many results about the same thing tell how large such a wish really is, and so many about anything.
+const ENOUGH: usize = 2;
+const ENOUGH_OF_ALL: usize = 8;
+/// So many results are kept.
+const RESULTS: usize = 200;
 /// What has nothing in common shares a bundle only up to here: beyond, two workers are faster than one.
 const MIXED: usize = 4;
 const HOW: &str = "Each wish begins with its size and what it is about: agent task add \"small doors: The handles are too dark\" \"large hair: ...\"\n\
@@ -78,24 +87,107 @@ fn alike(one: &str, other: &str) -> bool {
     !one.is_empty() && !other.is_empty() && (one.is_subset(&other) || other.is_subset(&one))
 }
 
-/// Into this one bundle, as the user wants it.
-pub(super) fn into(repo: &Repo, book: &mut Value, id: i64, wishes: &[Wish]) -> Result<()> {
-    let task = find(book, id)?;
-    if !joinable(repo, task) || load(wanted(task)) + wishes.iter().map(|wish| weight(wish.size)).sum::<usize>() > MOST {
-        return stop(format!("Bundle {} takes no more: it is handed in, or full. Nothing was added. Leave --to out, and the program finds a place.", super::book::called(task)));
-    }
-    let task = find_mut(book, id)?;
-    for wish in wishes {
-        put(task, wish);
-    }
-    task["fixed"] = true.into();
+/// Notes how long the wishes took that this worker finished, by the size that the lead gave them. Said again after more work
+/// at them, it takes the place of what it said before, and a later worker's time comes on top.
+pub(super) fn learn(repo: &Repo, id: i64) -> Result<()> {
+    let task = find(&repo.read()?, id)?.clone();
+    let tries = task.list("tries").len();
+    let items: Vec<&Value> = task.list("items").iter().filter(|item| item.str("state") == "done" && item.is("size") && item.int("try") == tries as i64).collect();
+    // What was begun and not finished took its part of the time too.
+    let all: usize = items.iter().copied().chain(task.list("items").iter().filter(|item| item.str("state") == "open")).map(|item| weight(item.str("size"))).sum();
+    let Some(last) = task.list("tries").last().filter(|_| !items.is_empty()) else { return Ok(()) };
+    let minutes = ((now() - last.num("at")) / 60.0 - last.num("waited")).max(0.0);
+    repo.change(|book| {
+        for item in &items {
+            // A first part that left the rest to others shows a wish that was too much.
+            let took = if item.is("rest") { TOO_MUCH } else { minutes * weight(item.str("size")) as f64 / all as f64 };
+            result(book, item, took, json!([id, item["n"], tries]));
+        }
+        Ok(())
+    })
+}
+
+/// Notes that these wishes were too much for the worker who had them.
+pub(super) fn too_much(book: &mut Value, id: i64, numbers: &[i64]) -> Result<()> {
+    let items: Vec<Value> = find(book, id)?.list("items").iter().filter(|item| numbers.contains(&item.int("n")) && item.is("size")).cloned().collect();
+    items.iter().for_each(|item| result(book, item, TOO_MUCH, json!([id, item["n"], 0])));
     Ok(())
 }
 
-fn put(task: &mut Value, wish: &Wish) {
+/// `of` is the bundle, the item and the try.
+fn result(book: &mut Value, item: &Value, minutes: f64, of: Value) {
+    let said = if item.is("said_size") { item.str("said_size") } else { item.str("size") };
+    let all = book.list_mut("results");
+    let same = |one: &Value| one["of"][0] == of[0] && one["of"][1] == of[1];
+    let before = all.iter().position(|one| same(one)).map(|at| all.remove(at)).unwrap_or_default();
+    // Of an earlier worker, or what that one had taken over already.
+    let earlier = if before["of"][2] == of[2] { before.num("earlier") } else { before.num("minutes") };
+    all.push(json!({"area": item["area"], "size": said, "minutes": (earlier + minutes).round(), "earlier": earlier, "of": of}));
+    let old = all.len().saturating_sub(RESULTS);
+    all.drain(..old);
+}
+
+/// The size that wishes like this turned out to have, and the minutes that say so. None: too little is known.
+fn learned(book: &Value, said: &str, area: &str) -> Option<(&'static str, f64)> {
+    let of_size: Vec<&Value> = book.list("results").iter().filter(|one| one.str("size") == said).collect();
+    let same: Vec<f64> = of_size.iter().filter(|one| alike(one.str("area"), area)).map(|one| one.num("minutes")).collect();
+    let mut minutes = if same.len() >= ENOUGH { same } else { of_size.iter().map(|one| one.num("minutes")).collect() };
+    if minutes.len() < ENOUGH || minutes.len() < ENOUGH_OF_ALL && !of_size.iter().filter(|one| alike(one.str("area"), area)).nth(ENOUGH - 1).is_some() {
+        return None;
+    }
+    let from = minutes.len().saturating_sub(ENOUGH_OF_ALL);
+    let mut last = minutes.split_off(from);
+    last.sort_by(f64::total_cmp);
+    let half = last[(last.len() - 1) / 2];
+    MINUTES.iter().find(|(_, most)| half <= *most).map(|(name, _)| (*name, half))
+}
+
+/// Gives a wish the size that such wishes turned out to have. Says what changed.
+fn resize(book: &Value, item: &mut Value) -> Option<String> {
+    let said = if item.is("said_size") { item.text("said_size") } else { item.text("size") };
+    let (size, minutes) = learned(book, &said, item.str("area"))?;
+    let was = item.text("size");
+    item["said_size"] = said.as_str().into();
+    item["size"] = size.into();
+    (was != size).then(|| format!("  \"{}\" counts as {size}: {said} wishes like it took about {minutes:.0} minutes", name_of(item.str("words"))))
+}
+
+/// Into this one bundle, as the user wants it.
+pub(super) fn into(repo: &Repo, book: &mut Value, id: i64, wishes: &[Wish]) -> Result<Vec<String>> {
+    // What the lead says is how much there is room for: the user wants it there.
+    let much: usize = wishes.iter().map(|wish| weight(wish.size)).sum();
+    let (wishes, said) = sized(book, wishes);
+    let task = find(book, id)?;
+    let holds: usize = wanted(task).map(|item| weight(if item.is("said_size") { item.str("said_size") } else { item.str("size") })).sum();
+    if !joinable(repo, task) || holds + much > MOST {
+        return stop(format!("Bundle {} takes no more: it is handed in, or full. Nothing was added. Leave --to out, and the program finds a place.", super::book::called(task)));
+    }
+    let task = find_mut(book, id)?;
+    for (wish, before) in &wishes {
+        put(task, wish, before);
+    }
+    task["fixed"] = true.into();
+    Ok(said)
+}
+
+/// The wishes with the size that such ones turned out to have, each with what the lead called it.
+fn sized(book: &Value, wishes: &[Wish]) -> (Vec<(Wish, Value)>, Vec<String>) {
+    let mut said = Vec::new();
+    let all = wishes.iter().map(|wish| {
+        let mut item = json!({"words": wish.words});
+        wish.label(&mut item);
+        said.extend(resize(book, &mut item));
+        let size = SIZES.iter().map(|(name, _)| *name).find(|name| *name == item.str("size")).unwrap_or(wish.size);
+        (Wish { size, area: wish.area.clone(), words: wish.words.clone() }, item["said_size"].clone())
+    });
+    (all.collect(), said)
+}
+
+fn put(task: &mut Value, wish: &Wish, before: &Value) {
     add_items(task, std::slice::from_ref(&wish.words));
     if let Some(item) = task.list_mut("items").last_mut() {
         wish.label(item);
+        item["said_size"] = before.clone();
     }
 }
 
@@ -117,23 +209,29 @@ struct Part {
 pub(super) fn place(repo: &Repo, book: &mut Value, wishes: &[Wish], name: Option<&str>, after: &[i64]) -> Result<(Vec<i64>, Vec<String>)> {
     let mut went = vec![0; wishes.len()];
     let apart = name.is_some() || !after.is_empty();
+    let mut said = Vec::new();
     let mut parts = Vec::new();
     if !apart {
         for task in book.list("tasks").iter().filter(|task| loose(task)) {
-            parts.extend(task.list("items").iter().map(|item| Part { item: item.clone(), from: task.id(), new: None }));
+            parts.extend(task.list("items").iter().map(|item| {
+                let mut item = item.clone();
+                said.extend(resize(book, &mut item));
+                Part { item, from: task.id(), new: None }
+            }));
         }
     }
-    for (at, wish) in wishes.iter().enumerate() {
+    let (wishes, changed) = sized(book, wishes);
+    said.extend(changed);
+    for (at, (wish, before)) in wishes.iter().enumerate() {
         let home = if apart { None } else { begun(repo, book, wish) };
         if let Some(id) = home {
-            put(find_mut(book, id)?, wish);
+            put(find_mut(book, id)?, wish, before);
             went[at] = id;
             continue;
         }
         let mut item = json!({});
-        add_items(&mut item, std::slice::from_ref(&wish.words));
-        let mut item = item["items"][0].take();
-        wish.label(&mut item);
+        put(&mut item, wish, before);
+        let item = item["items"][0].take();
         parts.push(Part { item, from: 0, new: Some(at) });
     }
     let was: Vec<i64> = parts.iter().map(|part| part.from).filter(|id| *id != 0).collect::<BTreeSet<_>>().into_iter().collect();
@@ -178,7 +276,6 @@ pub(super) fn place(repo: &Repo, book: &mut Value, wishes: &[Wish], name: Option
             part.item
         }).collect::<Vec<_>>().into();
     }
-    let mut said = Vec::new();
     for (from, to) in moved {
         let to: Vec<i64> = to.into_iter().collect();
         also_after(book, from, &to);

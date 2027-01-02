@@ -6,7 +6,9 @@
 //!   lead     adding, looking and deciding
 //!   worker   taking a bundle and handing it in
 //!   review   the one look at a whole bundle
+//!   builder  the one process that builds, tests, checks and lands for all
 //!   check    the project's check, compared with main
+//!   known    what main fails with already
 //!   together one check for all that waits for one
 //!   land     bringing finished work to main
 //!   open     what the user asked to see on their screen
@@ -14,8 +16,10 @@
 
 mod again;
 mod book;
+mod builder;
 mod bundle;
 mod check;
+mod known;
 mod ladder;
 mod land;
 mod lead;
@@ -34,6 +38,7 @@ agent task quick "WHAT"               a small change that you make yourself: giv
 agent task add "SIZE ABOUT: WISH"... [--after ID]   bigger work, in the user's words. SIZE: small (minutes), medium (up to an hour), large. ABOUT: one or two words, as in "small doors: The handles are too dark". The program bundles by that: what is small and about the same together, a large one alone. --after: starts when that bundle is done. Only if the user wants it otherwise: --to ID | --new "NAME"
 agent task start ID                   a worker takes a bundle and gets a copy of the code
 agent task done ID N "WHAT CHANGED" [--rest "STEP"...] [--live FILE...]   item N is finished. After the last one: check, hand in. --rest: a first part of it works, and each of these steps follows in a bundle of its own. --live: files edited in the main checkout
+agent task build "COMMAND" [--alone] [--again]   the one builder runs this build or test, with the changes of all who ask, on your copy as it is now. --alone: without the changes of others, for a picture or to measure. --again: although nothing changed
 agent task stuck ID "WHY" [--order N N...]   a worker gives up. What is finished is checked and goes to main, and each open item becomes a bundle of its own. --order: these rest on each other, in this order. Is there only one item? A stronger worker goes on
 agent task ask ID "QUESTION"          only the user can decide this. The work is kept
 agent task review ID                  what a reviewer looks at
@@ -93,6 +98,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "add", action: lead::add, takes: (1, MANY), options: &["--to", "--new", "--after"] },
     Command { name: "start", action: worker::start, takes: (1, 1), options: &[] },
     Command { name: "done", action: worker::done, takes: (1, 3), options: &["--live+", "--rest+"] },
+    Command { name: "build", action: builder::build, takes: (1, MANY), options: &["--alone!", "--again!"] },
     Command { name: "stuck", action: worker::stuck, takes: (2, 2), options: &["--order+"] },
     Command { name: "ask", action: worker::ask, takes: (2, 2), options: &[] },
     Command { name: "review", action: review::review, takes: (1, 1), options: &[] },
@@ -108,6 +114,11 @@ const COMMANDS: &[Command] = &[
     Command { name: "art", action: worker::art, takes: (0, 0), options: &[] },
     Command { name: "show", action: lead::show, takes: (0, 1), options: &[] },
     Command { name: "init", action: lead::init, takes: (0, 0), options: &["--shared!", "--main"] },
+    // The builder's own parts.
+    Command { name: "__builder", action: builder::run, takes: (0, 0), options: &[] },
+    Command { name: "__job", action: builder::one_job, takes: (1, 1), options: &[] },
+    Command { name: "__round", action: builder::round, takes: (1, MANY), options: &[] },
+    Command { name: "__one", action: builder::one, takes: (2, MANY), options: &[] },
 ];
 
 fn wrong<T>(name: &str, why: String) -> Result<T> {
@@ -184,6 +195,7 @@ pub(crate) fn run(caller: &Caller, words: &[String]) -> Result<()> {
         }
         crate::setup::protect(&repo)?;
         book::begin(&repo)?;
+        builder::wake(&repo)?;
     }
     match command {
         Some(command) => (command.action)(&repo, &given),

@@ -89,7 +89,8 @@ class Hooks(unittest.TestCase):
         task("add", "small x: Fix the door", "--new", "Doors")
         copy = Path(task("start", "1").split("cd ", 1)[1].split()[0])
         self.assertEqual(guard("Edit", file_path=str(copy / "a.py")), "")
-        self.assertEqual(guard("Bash", command=f"git -C {copy} stash drop"), "")
+        for command in ("stash", "stash pop", "stash drop"):
+            self.assertIn("All workers share one", guard("Bash", command=f"git -C {copy} {command}"), command)
 
     def test_the_guard_decides_with_a_daemon_after_one_was_killed_and_with_none(self):
         env = {name: value for name, value in self.env.items() if name not in ("XDG_CACHE_HOME", "XDG_RUNTIME_DIR")}

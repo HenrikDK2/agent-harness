@@ -113,7 +113,7 @@ fn beside(gitdir: &Path) -> Option<PathBuf> {
     }
     let around = real(&parent(&parent(gitdir)));
     let home = real(&home());
-    let passing = [Path::new("/tmp").to_path_buf(), real(&std::env::temp_dir())];
+    let passing = [Path::new("/tmp").to_path_buf(), Path::new("/var/tmp").to_path_buf(), real(&std::env::temp_dir())];
     if home.starts_with(&around) || passing.contains(&around) || around.ancestors().take_while(|&each| each != home).any(|each| join(each, ".git").exists()) {
         return None;
     }

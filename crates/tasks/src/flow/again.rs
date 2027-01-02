@@ -11,6 +11,10 @@ const SHORTENED: &str = "The conversation was shortened.";
 /// For a new conversation of the user's in the main checkout: the open work, where nobody is at it.
 pub fn begin(folder: &Path) -> Option<String> {
     let caller = Caller::own().ok()?.in_folder(folder).ok()?;
+    // What the builder had begun before the computer was off goes on with the first session, whoever it is.
+    if let Some(repo) = Repo::look(&caller).ok().filter(|repo| repo.home.join("builds").is_dir()) {
+        let _ = super::builder::wake(&repo);
+    }
     if caller.var("T3CODE_THREAD_ID").starts_with(agent_base::DELEGATED) || !caller.var("AGENT_ID").is_empty() || caller.var_os("AGENT_ROOM").is_some() {
         return None;
     }

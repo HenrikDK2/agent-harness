@@ -233,16 +233,11 @@ class Flow(TaskCase):
         self.assertIn("Still in conflict", self.task("done", "1", cwd=self.copy(), who="w1", code=1))
         self.write("a.txt", "both\n", self.copy())
         self.assertIn("Handed in", self.task("done", "1", cwd=self.copy(), who="w1"))
-        self.task("pass", "1", who="r1")
-        self.assertEqual((self.main("a.txt"), self.one()["fails"]), ("both\n", 0))
-
-    def test_main_that_moved_after_the_hand_in(self):
-        self.begun("make a")
-        self.item(1, "a.txt", "new\n")
+        # Main moves on beside it, before the review ends.
         self.write("b.txt", "the user's\n")
         self.git("commit", "-qam", "beside")
         self.task("pass", "1", who="r1")
-        self.assertEqual((self.main("a.txt"), self.main("b.txt")), ("new\n", "the user's\n"))
+        self.assertEqual((self.main("a.txt"), self.main("b.txt"), self.one()["fails"]), ("both\n", "the user's\n", 0))
 
     def test_a_conflict_after_the_review(self):
         self.begun("make a")
@@ -378,14 +373,14 @@ class Together(TaskCase):
         self.assertEqual(["Handed in" in each for each in said], [True, True, False, True], said)
         self.assertIn("3.txt:1:a bug", said[2])
         self.assertIn("Mend it", said[2])
-        self.assertEqual(len(self.checks()), 3)  # The first, all together, and the broken one by itself.
+        self.assertEqual(len(self.checks()), 2)  # The first, and all together: of that the project tells whose fault it is.
 
 
 class Again(TaskCase):
     more = 'again = "sh again.sh {problems}"\nstyle = "^error: .*ugly"\n'
 
     def test_main_is_asked_only_for_what_is_new(self):
-        self.write("again.sh", 'for each; do file=${each#error: }; file=${file%%:*}; grep -q "bug old" "$file" && echo "$each" || echo "ok: $each"; done\n')
+        self.write("again.sh", 'for each; do file=${each#error: }; file=${file%%:*}; grep -qs bug "$file" && echo "$each" || echo "ok: $each"; done\n')
         self.write("a.txt", "bug old\n")
         self.git("add", ".")
         self.git("commit", "-qm", "old fault")
@@ -395,10 +390,98 @@ class Again(TaskCase):
         self.task("quick", "b", who="lead")
         said = self.item(1, "b.txt", "bug new\n", who="lead", key=2, code=1)
         self.assertIn("b.txt:1:bug new", said)
+        self.assertIn("On main", self.item(1, "b.txt", "ugly bug\n", who="lead", key=2))  # Style fails nothing.
 
-    def test_style_fails_nothing(self):
-        self.begun("make a")
-        self.assertIn("Handed in", self.item(1, "a.txt", "ugly bug\n"))
+
+class Builder(TaskCase):
+    """Workers only write and ask. One builder merges what they have, builds it once, and tells each of its own errors."""
+
+    def setUp(self):
+        super().setUp()
+        self.runs, self.hold = self.home / "runs", self.home / "hold"
+        self.write("try.sh", f'echo "$*" >> {self.runs}\nwhile [ -e {self.hold} ]; do sleep 0.05; done\necho made > $TMPDIR/made.txt\n! grep -Hn bug *.txt content/* | sed "s/^/error: /" | grep .\n')
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 9"))
+        self.commit("tries")
+        self.new("One", "Two", "Three", "Four")
+        for key in (1, 2, 3, 4):
+            self.write(f"{key}.txt", "fine\n", self.begin(key, f"w{key}"))
+
+    def ask(self, key, *words):
+        return self.background("build", *words, cwd=self.copy(key), who=f"w{key}")
+
+    def asks(self):
+        return [json.loads(file.read_text()) for file in sorted((self.repo / ".git/agent/builds").glob("*.ask")) if not file.with_suffix(".end").exists()]
+
+    def begun_runs(self):
+        return self.runs.read_text().split("\n")[:-1] if self.runs.exists() else []
+
+    def test_one_build_for_all_and_to_each_its_own(self):
+        scratch = lambda key: next((self.home / "tmp").glob(f"agent-tmp-*/*-{self.one(key)['slot']}/made.txt"), None)
+        # One alone, with what is not saved, and with live content as it is in the main checkout.
+        self.write("content/c.txt", "a bug\n")
+        self.assertIn("content/c.txt:1:a bug", self.task("build", "sh try.sh", cwd=self.copy(1), who="w1", code=1))
+        self.git("checkout", "-q", "content/c.txt")
+        self.assertIn("[passed", self.task("build", "sh try.sh", cwd=self.copy(1), who="w1"))
+        # While one runs, all others stand together.
+        self.hold.touch()
+        first = self.ask(1, "sh try.sh first")
+        self.until(lambda: "first" in self.begun_runs())
+        self.write("3.txt", "a bug\n", self.copy(3))
+        self.write("2.txt", "older\n", self.copy(2))
+        old = self.ask(2, "sh try.sh")
+        self.until(lambda: len(self.asks()) == 2)
+        self.write("2.txt", "newer\n", self.copy(2))
+        rest = [self.ask(key, "sh try.sh") for key in (2, 3, 4)]
+        self.assertIn("a later one", old.communicate(timeout=60)[0])
+        self.until(lambda: len(self.asks()) == 4)
+        alone = self.ask(1, "sh try.sh alone", "--alone")
+        self.until(lambda: len(self.asks()) == 5)
+        before = len(self.begun_runs())
+        self.hold.unlink()
+        said = [run.communicate(timeout=60)[0] for run in (first, *rest, alone)]
+        self.assertEqual(["[passed" in each for each in said], [True, True, False, True, True], said)
+        self.assertIn(f"{self.copy(3)}/3.txt" if str(self.copy(3)) in said[2] else "3.txt:1:a bug", said[2])
+        self.assertNotIn("bug", said[1] + said[3])
+        runs = self.begun_runs()[before:]
+        self.assertEqual(runs[0], "", runs)
+        self.assertEqual(runs[-1], "alone", runs)  # A measurement lets the others go first.
+        self.assertLessEqual(len(runs), 5, runs)
+        self.assertTrue(scratch(2) and scratch(4), "what it wrote is there for all who asked")
+
+    def test_an_answer_waits_for_who_was_stopped_and_nobody_hangs(self):
+        self.hold.touch()
+        asked = self.ask(1, "sh try.sh")
+        self.until(self.begun_runs)
+        asked.kill()
+        asked.wait()
+        self.hold.unlink()
+        self.until(lambda: not self.asks())
+        self.assertIn("nobody heard yet", self.task("build", "sh try.sh", cwd=self.copy(1), who="w1"))
+        self.assertEqual(len(self.begun_runs()), 1)
+        self.assertNotIn("nobody heard yet", self.task("build", "sh try.sh", cwd=self.copy(1), who="w1"))
+        self.assertEqual(len(self.begun_runs()), 2)
+        self.assertIn("All workers share one", self.task("build", "git stash", cwd=self.copy(1), who="w1", code=1))
+        # A pause ends what runs, and it goes on after it. A worker who is gone takes nothing with it.
+        self.hold.touch()
+        asked = self.ask(2, "sh try.sh")
+        self.until(lambda: len(self.begun_runs()) == 3)
+        self.task("pause", "stop", who="lead")
+        self.assertIn("aused", asked.communicate(timeout=60)[0])
+        self.assertFalse(self.asks())  # Its copy was given back.
+        self.hold.unlink()
+        self.task("resume", who="lead")
+        slow = self.home / "slow"
+        self.begin(1, "w1")
+        slow.touch()
+        self.write("check.sh", f"touch {self.home}/checking\nwhile [ -e {slow} ]; do sleep 0.05; done\necho error: a.txt is a bug\nexit 1\n", self.copy(1))
+        run = self.background("done", "1", "1", "did it", cwd=self.copy(1), who="w1")
+        self.until((self.home / "checking").exists)
+        run.kill()
+        run.wait()
+        self.assertIn("The builder has bundle 1", self.task("gone", "1", who="lead"))
+        slow.unlink()
+        self.until(lambda: self.one(1)["state"] == "waiting")
+        self.assertIn("a.txt is a bug", self.task("start", "1", who="w9"))
 
 
 if __name__ == "__main__":

@@ -168,8 +168,8 @@ pub(super) fn add(repo: &Repo, words: &Words) -> Result<()> {
             find(book, *before)?;
         }
         let (went, mut said) = if let Some(id) = to {
-            bundle::into(repo, book, id, &wishes)?;
-            (vec![id; wishes.len()], Vec::new())
+            let said = bundle::into(repo, book, id, &wishes)?;
+            (vec![id; wishes.len()], said)
         } else {
             bundle::place(repo, book, &wishes, words.option("--new"), &after)?
         };
@@ -250,14 +250,17 @@ pub(super) fn drop(repo: &Repo, words: &Words) -> Result<()> {
         return Ok(());
     }
     stop_running(repo, id);
+    // What is on its way to main right now is there in a moment, and then it is too late to drop it.
+    let _one = repo.lock("land", "", Some(&json!({"id": id})))?;
     repo.change(|book| {
         event(book, "dropped", json!({"task": id, "why": words.at(1)}));
         let task = find_mut(book, id)?;
         if matches!(task.str("state"), "accepted" | "dropped") {
             return stop(format!("Bundle {id} is {} already.", task.str("state")));
         }
-        worker::release(repo, task)?;
         task["state"] = "dropped".into();
+        worker::release(repo, task)?;
+        disk::task_ended(repo, task);
         task["dropped"] = words.at(1).into();
         Ok(())
     })?;
@@ -290,6 +293,7 @@ pub(super) fn pause(repo: &Repo, words: &Words) -> Result<()> {
     for (id, _) in &running {
         stop_running(repo, *id);
     }
+    super::builder::halt(repo);
     repo.change(|book| {
         for (id, _) in &running {
             let task = find_mut(book, *id)?;
@@ -312,6 +316,7 @@ pub(super) fn resume(repo: &Repo, _: &Words) -> Result<()> {
         Ok(())
     })?;
     let _ = std::fs::remove_file(repo.slots.join("paused"));
+    super::builder::wake(repo)?;
     screen(repo)
 }
 

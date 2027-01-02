@@ -105,9 +105,8 @@ class Files(TaskCase):
         copy = self.begun("x")
         self.write("a.txt", "x\n", copy)
         for number in (signal.SIGTERM, signal.SIGKILL):
-            self.runs.unlink(missing_ok=True)
             run = self.background("done", "1", "1", "x")
-            self.until(self.runs.exists)
+            self.until(self.runs.exists)  # The builder goes on with it, and who asks again joins.
             run.send_signal(number)
             run.wait()
         lock = self.repo / ".git/worktrees/1/index.lock"

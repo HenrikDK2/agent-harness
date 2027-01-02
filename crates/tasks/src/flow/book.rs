@@ -168,7 +168,7 @@ pub(super) fn split(book: &mut Value, id: i64, open: &[i64], chain: usize, begun
         for key in ["notes", "fails", "dearest", "app"] {
             piece[key] = task[key].clone();
         }
-        for key in ["why", "size", "area", "rest"] {
+        for key in ["why", "size", "said_size", "area", "rest"] {
             piece["items"][0][key] = item[key].clone();
         }
         piece["after"] = before.into_iter().collect::<Vec<i64>>().into();

@@ -15,7 +15,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::left;
 use super::mounts::failed;
-use super::places::{own_caches, own_upper, path_of, slots, temporary_of, words_of};
+use super::places::{begins_in, own_caches, own_upper, path_of, slots, temporary_of, words_of};
 use super::processes::{kill_below, stat};
 use super::supervisor::{Room, own_door, register};
 use super::walls::{Screen, cover, no_screen, or_refuse, remove_own, seal, tell_lost, walls};
@@ -72,8 +72,16 @@ fn shell() -> (OsString, OsString) {
 
 /// A worker's temporary files go into a folder of its copy, which is emptied with its task. All else of this project,
 /// such as a lead's or a judge's, goes into one whose old entries are removed.
-fn own_temporary(slots: &Path) {
-    let folder = temporary_of(slots, &std::env::current_dir().unwrap_or_default());
+fn own_temporary(slots: &Path, asked: &Asked) {
+    let mut here = begins_in(slots, asked.command);
+    if !here.starts_with(slots) {
+        // Each command of a worker has the same folder, wherever its app starts it.
+        let copy = fs::read_to_string(super::copy_note(asked.gitdir, &std::env::var("T3CODE_THREAD_ID").unwrap_or_default(), asked.agent)).unwrap_or_default();
+        if !copy.trim().is_empty() {
+            here = slots.join(copy.trim());
+        }
+    }
+    let folder = temporary_of(slots, &here);
     if tmp::make(&folder) {
         std::env::set_var("TMPDIR", folder);
     }
@@ -109,7 +117,7 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
     paths.push(own_caches().join("agent-harness"));
     std::env::set_var("AGENT_ROOM", door);
     std::env::set_var("AGENT_ROOM_PATHS", paths);
-    own_temporary(slots);
+    own_temporary(slots, asked);
     // The names that the app's shell has (file 3), then the command, then the folder where it ended. That goes through a
     // pipe of this process, so that nothing the command leaves running holds the app's end of it (file 4).
     let script = "[ -n \"$BASH_VERSION\" ] && shopt -s expand_aliases; . /dev/fd/3 2>/dev/null; exec 3<&-; eval \"set --; $1\" 4>&-\n\
@@ -158,14 +166,32 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
 /// What a command that gave up its wait ends with: EX_TEMPFAIL.
 const LATER: i32 = 75;
 
+/// Whether the command runs in the copy of a worker, or begins with going there.
+fn in_a_copy(slots: &Path, here: &Path, command: &[u8]) -> bool {
+    let numbered = |rest: &[u8]| rest.strip_prefix(b"/").is_some_and(|rest| rest.first().is_some_and(u8::is_ascii_digit));
+    let slots = slots.as_os_str().as_bytes();
+    here.as_os_str().as_bytes().strip_prefix(slots).is_some_and(numbered) || memchr::memmem::find_iter(command, slots).any(|at| numbered(&command[at + slots.len()..]))
+}
+
 /// The turn of a command that builds or tests, or nothing for all others. Err: so many are ahead.
 fn own_turn(gitdir: &Path, command: &[u8]) -> Result<Option<File>, usize> {
-    let here = std::env::current_dir().unwrap_or_default();
-    if std::env::var_os(turn::HAS).is_some() || !std::str::from_utf8(command).is_ok_and(crate::guard::heavy) {
+    if std::env::var_os(turn::HAS).is_some() {
         return Ok(None);
     }
     let caches = own_caches();
-    let place = temporary_of(&slots(gitdir, &caches), &here);
+    let slots = slots(gitdir, &caches);
+    let here = begins_in(&slots, command);
+    let said = std::str::from_utf8(command).unwrap_or_default();
+    if crate::guard::for_the_builder(said) && in_a_copy(&slots, &here, command) {
+        let asked = String::from_utf8_lossy(command);
+        eprintln!("Not run: one builder builds and tests for all workers. From your copy: agent task build '{}'", asked.replace('\'', "'\\''"));
+        eprintln!("It takes your copy as it is now, edits that are not saved too. Start it in the background and go on writing.");
+        unsafe { libc::_exit(2) };
+    }
+    if !crate::guard::heavy(said) {
+        return Ok(None);
+    }
+    let place = temporary_of(&slots, &here);
     let taken = turn::take(&caches.join("agent-harness/builds"), &place.file_name().unwrap_or_default().to_string_lossy(), Some(turn::PATIENCE))?;
     std::env::set_var(turn::HAS, "1");
     Ok(taken)
@@ -303,7 +329,7 @@ fn only(args: &[Vec<u8>]) -> i32 {
         or_refuse(cover(&gitdir, "", &screen, own.as_deref()).and_then(|()| seal()));
     }
     // Or the tests of a project that uses the harness take these for theirs.
-    for name in ["AGENT_ID", "AGENT_ROOM_PID", "AGENT_ROOM_PATHS"] {
+    for name in ["AGENT_ID", "AGENT_ROOM_PID", "AGENT_ROOM_PATHS", "AGENT_BUILDER"] {
         std::env::remove_var(name);
     }
     if std::env::var_os("AGENT_DOOR").is_some() {

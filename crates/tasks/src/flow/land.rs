@@ -55,11 +55,34 @@ pub(super) fn bring_in_main(repo: &Repo, task: &Value, path: &Path) -> Result<Op
 
 /// All finished items go to main, and the bundle is over.
 pub(super) fn finish(repo: &Repo, id: i64, path: &Path) -> Result<Landed> {
-    let _one = repo.lock("land", "", Some(&json!({"id": id})))?;
-    let task = find(&repo.read()?, id)?.clone();
-    if let Some(files) = bring_in_main(repo, &task, path)? {
-        return Ok(Landed::Broken(worker::conflict(repo, id, &files)));
-    }
+    let mut times = 3;
+    let mut passed = Value::Null;
+    let (_one, task) = loop {
+        let one = repo.lock("land", "", Some(&json!({"id": id})))?;
+        let mut task = find(&repo.read()?, id)?.clone();
+        // Dropped or given back while this was checked: the copy may be another bundle's by now.
+        if !matches!(task.str("state"), "running" | "review" | "ready") || !task["slot"].is_i64() || repo.slot(task.text("slot")) != path {
+            return stop(format!("Bundle {id} is {} now, so nothing of it lands. Its work is on the branch {}.", task.str("state"), super::book::branch(id)));
+        }
+        if !passed.is_null() {
+            task["checked"] = passed.clone();
+        }
+        if let Some(files) = bring_in_main(repo, &task, path)? {
+            return Ok(Landed::Broken(worker::conflict(repo, id, &files)));
+        }
+        let (head, base) = (git(repo.caller, &["rev-parse", "HEAD"], path)?, git(repo.caller, &["rev-parse", &repo.main], path)?);
+        // Checked already, or main moved in each of the checks: then it is held until this one is through.
+        if task["checked"] == json!([head, base]) || together::stands(repo, &task, path, &base)? || times == 0 {
+            break (one, task);
+        }
+        times -= 1;
+        // Others land meanwhile, and are checked together with this one.
+        drop(one);
+        if let Some(why) = check::check(repo, &task, path, &base)? {
+            return Ok(Landed::Broken(why));
+        }
+        passed = json!([head, base]);
+    };
     let checked = together::as_checked(repo, &task, path)?;
     let landed = put_on_main(repo, &task, path)?;
     if let Landed::Yes(commit) = &landed {

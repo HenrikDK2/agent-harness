@@ -23,7 +23,7 @@ pub(crate) use project::settings_go;
 mod shell;
 mod tools;
 mod waste;
-pub use waste::heavy;
+pub use waste::{for_the_builder, heavy, wasteful};
 
 pub use beside::{folder as kept_folder, MARK as KEPT_MARK};
 pub use models::typed;
@@ -699,8 +699,8 @@ fn waits_long(app: Provider, command: &[u8], new: &mut Value) {
     if app == Provider::Claude && set < LONGEST && new.get("run_in_background").is_some_and(Value::truthy) && std::str::from_utf8(command).is_ok_and(checks) {
         new.set("timeout", Value::Int(LONGEST.to_string()));
     }
-    // One in the foreground may have to wait for its turn first.
-    if app == Provider::Claude && set < WHOLE && !new.get("run_in_background").is_some_and(Value::truthy) && std::str::from_utf8(command).is_ok_and(heavy) {
+    // One in the foreground waits as long as it can too. The builder goes on when it is ended.
+    if app == Provider::Claude && set < WHOLE && !new.get("run_in_background").is_some_and(Value::truthy) && std::str::from_utf8(command).is_ok_and(|command| heavy(command) || checks(command)) {
         new.set("timeout", Value::Int(WHOLE.to_string()));
     }
 }
@@ -711,7 +711,7 @@ fn checks(command: &str) -> bool {
     commands.iter().any(|words| {
         let mut said = rules::without_wrappers(words).iter().map(|word| word.1.as_deref().unwrap_or(&word.0));
         let program = said.next().unwrap_or_default().trim_matches(['\'', '"']);
-        program.rsplit('/').next() == Some("agent") && said.next() == Some("task") && matches!(said.next(), Some("done" | "stuck" | "pass" | "fail" | "land"))
+        program.rsplit('/').next() == Some("agent") && said.next() == Some("task") && matches!(said.next(), Some("build" | "done" | "stuck" | "pass" | "fail" | "land"))
     })
 }
 

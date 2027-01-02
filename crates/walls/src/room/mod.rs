@@ -29,3 +29,9 @@ pub use runner::{forget, main};
 pub use walls::{NOTES, UNWALLED, throwaway, walls, walls_file, walls_missed};
 pub use words::{parts, plain, toml_string};
 pub use who::{walled, below_this, made_a_room, registers, room_of};
+
+/// The file that says which copy this agent works in, for as long as it does.
+pub fn copy_note(gitdir: &std::path::Path, thread: &str, agent: &str) -> std::path::PathBuf {
+    let who: String = format!("{thread}:{agent}").chars().map(|c| if c.is_ascii_alphanumeric() || "-_:".contains(c) { c } else { '_' }).collect();
+    gitdir.join("agent/workers").join(who)
+}

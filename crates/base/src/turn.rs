@@ -24,10 +24,16 @@ fn now() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis())
 }
 
-fn room_for_two() -> bool {
+pub fn room_for_two() -> bool {
     let said = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let of = |name: &str| said.lines().find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
     std::thread::available_parallelism().is_ok_and(|all| all.get() >= WIDE) && of("MemAvailable:") > ROOM * of("MemTotal:")
+}
+
+/// Whether anybody stands in the line.
+pub fn others_wait(folder: &Path) -> bool {
+    let names = fs::read_dir(folder).into_iter().flatten().flatten().filter(|each| each.file_name().to_string_lossy().starts_with("wait-"));
+    names.into_iter().any(|each| File::open(each.path()).is_ok_and(|file| !lock(&file, false)))
 }
 
 /// Waits for a turn, which lasts until the file is closed. `who` keeps its place when it gives up after `patience` and comes

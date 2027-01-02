@@ -104,6 +104,9 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 /// What a look at the new lines of a working tree finds. It asks git, as the diff that decides what lands is git's.
 struct Check<'a> {
     target: &'a OsStr,
+    a_test: regex::Regex,
+    /// How many tests there are more than before.
+    tests: i64,
     env_key: regex::Regex,
     invented: regex::Regex,
     /// Whether HEAD holds a name, once asked.
@@ -137,6 +140,11 @@ impl Check<'_> {
     }
 }
 
+/// New tests in one change. More cases go into a test that has their setup: many small ones each pay for it again.
+const NEW_TESTS: i64 = 2;
+/// A line that begins a test, in Rust, Python and JavaScript.
+const A_TEST: &str = r"^\s*(?:#\[(?:\w+::)*(?:test|rstest)\b|(?:async\s+)?def test[A-Z_]|(?:it|test)(?:\(\s*['\x22`]|\.(?:only|each|skip|concurrent)\b))";
+
 /// Deterministic pre-finish check on a git working tree.
 fn check(target: &[u8]) -> i32 {
     let target = OsStr::from_bytes(target);
@@ -155,8 +163,8 @@ fn check(target: &[u8]) -> i32 {
     let key = r#"['"]([A-Z][A-Z0-9_]{2,})['"]|([A-Z][A-Z0-9_]{2,})"#;
     let env_key = format!(r"os\.(?:getenv|environ\.get)\(\s*(?:{key})|os\.environ\[\s*(?:{key})\s*\]");
     let invented = r"^\s*([A-Z][A-Z0-9_]*(?:SECRET|HMAC|SIGNING|API_KEY|AUTH_TOKEN)[A-Z0-9_]*)\s*=";
-    let (Ok(env_key), Ok(invented)) = (regex::Regex::new(&env_key), regex::Regex::new(invented)) else { return 1 };
-    let mut found = Check { target, env_key, invented, held: HashMap::new(), issues: Vec::new() };
+    let (Ok(env_key), Ok(invented), Ok(a_test)) = (regex::Regex::new(&env_key), regex::Regex::new(invented), regex::Regex::new(A_TEST)) else { return 1 };
+    let mut found = Check { target, a_test, tests: 0, env_key, invented, held: HashMap::new(), issues: Vec::new() };
     let mut untracked = Vec::new();
     let status = String::from_utf8_lossy(&status.stdout);
     for line in lines(&status) {
@@ -169,7 +177,9 @@ fn check(target: &[u8]) -> i32 {
         }
     }
 
-    let diff = git(&["diff", "-U0"]).map(|diff| diff.stdout).unwrap_or_default();
+    // Against the last commit, as what is staged counts too. Before the first commit there is none.
+    let diff = git(&["diff", "HEAD", "-U0"]).ok().filter(|diff| diff.status.success()).map_or_else(|| git(&["diff", "-U0"]), Ok);
+    let diff = diff.map(|diff| diff.stdout).unwrap_or_default();
     let diff = String::from_utf8_lossy(&diff);
     let mut current = "";
     let mut added: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -183,6 +193,9 @@ fn check(target: &[u8]) -> i32 {
                 added.len() - 1
             });
             added[at].1.push(text);
+            found.tests += i64::from(found.a_test.is_match(text));
+        } else if let Some(text) = line.strip_prefix('-').filter(|_| !line.starts_with("---")) {
+            found.tests -= i64::from(found.a_test.is_match(text));
         }
     }
     for (file, lines) in added {
@@ -199,6 +212,16 @@ fn check(target: &[u8]) -> i32 {
                 found.line(file, line);
             }
         }
+    }
+
+    // In new files, also those in new folders.
+    let new = git(&["ls-files", "-o", "--exclude-standard", "-z", "--", "*.py", "*.rs", "*.js", "*.mjs", "*.jsx", "*.ts", "*.tsx"]).map(|new| new.stdout).unwrap_or_default();
+    for file in new.split(|&c| c == 0).filter(|file| !file.is_empty()) {
+        let text = std::fs::read(Path::new(target).join(OsStr::from_bytes(file))).unwrap_or_default();
+        found.tests += String::from_utf8_lossy(&text).lines().filter(|line| found.a_test.is_match(line)).count() as i64;
+    }
+    if found.tests > NEW_TESTS {
+        found.issues.push(format!("{} new tests, more than {NEW_TESTS}: add the cases to a test that has the setup already, or make them one flow", found.tests));
     }
 
     if found.issues.is_empty() {

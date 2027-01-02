@@ -20,7 +20,7 @@ use agent_base::tmp;
 use serde_json::{json, Map, Value};
 
 use super::ignored;
-use crate::repo::{now, read_config, Repo};
+use crate::repo::{Fields, Repo, now, read_config};
 use crate::Caller;
 
 /// The most that is kept when no project says otherwise, or a tenth of the disk if that is less. Twelve warm copies of a
@@ -136,12 +136,58 @@ pub fn said(repo: &Repo) -> Option<String> {
 }
 
 /// A task has ended: its temporary files go with it. The folder stays, as a server it started may still write there.
-pub fn task_ended(repo: &Repo, number: &str, task: &Value) {
+pub fn task_ended(repo: &Repo, task: &Value) {
     let named = named(task);
-    let folder = tmp::of(&repo.slots, number);
-    for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-        delete(&entry.path(), &|file| is_named(&named, file));
+    for folder in [kept_scratch(repo, task), tmp::of(&repo.slots, &task.text("slot"))] {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            delete(&entry.path(), &|file| is_named(&named, file));
+        }
     }
+}
+
+/// Where the scratch files of a bundle are while no worker has it.
+fn kept_scratch(repo: &Repo, task: &Value) -> PathBuf {
+    tmp::of(&repo.slots, &format!("b{}", task.text("id")))
+}
+
+/// What is in one folder goes to the other. Not what the walls keep there for a command.
+fn move_all(from: &Path, to: &Path) -> bool {
+    let all: Vec<_> = fs::read_dir(from).into_iter().flatten().flatten().filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b".own-")).collect();
+    !all.is_empty() && tmp::make(to) && all.iter().filter(|entry| fs::rename(entry.path(), to.join(entry.file_name())).is_ok()).count() > 0
+}
+
+/// The copy is given back, and the scratch files wait for the next worker of this bundle.
+pub fn keep_scratch(repo: &Repo, task: &Value) {
+    move_all(&tmp::of(&repo.slots, &task.text("slot")), &kept_scratch(repo, task));
+}
+
+/// What a worker takes apart becomes other bundles, and each of their workers finds these files too.
+pub fn copy_scratch(repo: &Repo, task: &Value, to: &[i64]) {
+    let from = if task["slot"].is_i64() { tmp::of(&repo.slots, &task.text("slot")) } else { kept_scratch(repo, task) };
+    for id in to.iter().filter(|id| **id != task.id()) {
+        copy_all(&from, &kept_scratch(repo, &json!({"id": id})));
+    }
+}
+
+/// What is in one folder is in the other too. Not what the walls keep there, and what cannot be read is left out.
+pub fn copy_all(from: &Path, to: &Path) {
+    if !tmp::make(to) && !to.is_dir() && fs::create_dir(to).is_err() {
+        return;
+    }
+    for entry in fs::read_dir(from).into_iter().flatten().flatten().filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b".own-")) {
+        let (file, into) = (entry.path(), to.join(entry.file_name()));
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => copy_all(&file, &into),
+            Ok(kind) if kind.is_symlink() => drop(fs::read_link(&file).and_then(|goal| std::os::unix::fs::symlink(goal, &into))),
+            Ok(kind) if kind.is_file() => drop(fs::copy(&file, &into)),
+            _ => {}
+        }
+    }
+}
+
+/// The next worker finds them in its own folder. Whether there are any.
+pub fn give_scratch(repo: &Repo, task: &Value) -> bool {
+    move_all(&kept_scratch(repo, task), &tmp::of(&repo.slots, &task.text("slot")))
 }
 
 /// Every word of the list that may name a file.
@@ -181,6 +227,8 @@ struct Project {
     notes: Option<PathBuf>,
     /// The copies of unfinished tasks. None: the list cannot be read, so each counts as held.
     held: Option<HashSet<String>>,
+    /// The numbers of unfinished bundles.
+    open: HashSet<i64>,
     named: HashSet<String>,
     set: Option<i64>,
 }
@@ -210,7 +258,7 @@ fn chosen(checkout: &Path) -> Option<i64> {
 }
 
 fn project(slots: PathBuf) -> Project {
-    let mut project = Project { slots, notes: None, held: Some(HashSet::new()), named: HashSet::new(), set: None };
+    let mut project = Project { slots, notes: None, held: Some(HashSet::new()), open: HashSet::new(), named: HashSet::new(), set: None };
     let Some(common) = repository(&project.slots) else { return project };
     project.set = common.parent().filter(|_| common.ends_with(".git")).and_then(chosen);
     let notes = common.join("agent");
@@ -219,6 +267,7 @@ fn project(slots: PathBuf) -> Project {
         Some(book) => {
             let tasks = book["tasks"].as_array().cloned().unwrap_or_default();
             let unfinished = tasks.iter().filter(|task| !matches!(task["state"].as_str(), Some("accepted" | "dropped")));
+            project.open = unfinished.clone().filter_map(|task| task["id"].as_i64()).collect();
             project.held = Some(unfinished.filter_map(|task| task["slot"].as_i64().map(|slot| slot.to_string()).or_else(|| task["slot"].as_str().map(String::from))).collect());
             project.named = named(&book);
         }
@@ -371,8 +420,8 @@ impl Place {
         };
         let shared = match self.name.as_str() {
             "build" => "builder",
-            "together" => "check",
-            "base" | "daily" | "quick" => &self.name,
+            "base" => "check-main",
+            "daily" | "quick" | "together" | "beside" => &self.name,
             // Only asked: held, a worker's `done` would be refused while this goes on.
             number => {
                 take(format!("done-{number}"))?;
@@ -721,7 +770,7 @@ fn remove_unit(unit: &Unit, named: &HashSet<String>, trash: &Path, count: &mut u
 fn leftovers(projects: &[Project], running: &Running) {
     let gone = |pid: &str| pid.parse::<i32>().is_ok_and(|pid| unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
     let ours = |path: &Path| fs::symlink_metadata(path).is_ok_and(|about| about.is_dir() && about.uid() == agent_base::sys::uid());
-    for (name, path, _) in entries(&tmp::root()) {
+    for (name, path, _) in entries(&tmp::passing()) {
         let pid = name.strip_prefix("agent-room-").and_then(|rest| rest.split_once('-'));
         if pid.is_some_and(|(pid, _)| gone(pid)) && ours(&path) {
             let _ = fs::remove_file(path.join("door"));
@@ -752,6 +801,11 @@ fn leftovers(projects: &[Project], running: &Running) {
             if gone(pid) && (modified(&path) as f64) < now() - HOUR {
                 delete(&path, &keep);
             }
+        } else if let Some(bundle) = of.strip_prefix('b').and_then(|rest| rest.parse::<i64>().ok()) {
+            // Of a bundle that waits for its next worker, as long as that takes.
+            if project.held.is_some() && !project.open.contains(&bundle) && (newest(&path) as f64) < now() - DAY {
+                delete(&path, &keep);
+            }
         } else if !project.holds(of) && !running.under(&project.slots.join(of)) {
             inside.for_each(|each| {
                 delete(&each, &keep);
@@ -773,7 +827,7 @@ fn sweep(caller: &Caller, cache: &Path) {
         for (name, path, is_folder) in entries(&project.slots) {
             let number = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
             let scratch = name.strip_prefix("scratch-").filter(|rest| number(rest)).map(String::from);
-            let copy = number(&name) || matches!(name.as_str(), "base" | "build" | "daily" | "quick" | "together");
+            let copy = number(&name) || matches!(name.as_str(), "base" | "build" | "beside" | "daily" | "quick" | "together");
             if is_folder && (copy || scratch.is_some()) {
                 places.push(Place { project: at, path, scratch: scratch.is_some(), name: scratch.unwrap_or(name) });
             }

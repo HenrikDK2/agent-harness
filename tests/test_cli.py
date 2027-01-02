@@ -297,6 +297,26 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("HMAC_SECRET_ENV", bad.stderr)
         self.assertIn("NEW_FILE_SECRET", bad.stderr)
         self.assertIn("time.sleep", bad.stderr)
+        self.assertNotIn("new tests", bad.stderr)
+
+        # New tests are counted over the whole change, in each language. One that goes makes room for another.
+        subprocess.run(["git", "clean", "-fdq"], cwd=repo, check=True, env=env)
+        (repo / "app.py").write_text("x = 1\n")
+        (repo / "test_app.py").write_text("def test_old():\n    pass\n")
+        subprocess.run(["git", "commit", "-qam", "a test"], cwd=repo, check=True, env=env)
+        (repo / "new/deep").mkdir(parents=True)
+        (repo / "new/deep/flow.rs").write_text("#[test]\nfn one() {}\n#[tokio::test(flavor = \"x\")]\nasync fn two() {}\n")
+        self.assertEqual(run_agent("harness", "check", str(repo)).returncode, 0)
+        for file, text in (("new/a.test.ts", "it('does', () => {})\n"), ("new/a.mjs", "test.each([1, 2])('does', () => {})\n"), ("new/deep/test_it.py", "class T:\n    def testIt(self):\n        pass\n"), ("test_app.py", "def test_old():\n    pass\n\n\nasync def test_more():\n    pass\n")):
+            (repo / file).write_text(text)
+            self.assertIn("3 new tests, more than 2", run_agent("harness", "check", str(repo)).stderr, file)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, env=env)
+            self.assertIn("3 new tests, more than 2", run_agent("harness", "check", str(repo)).stderr, file)
+            subprocess.run(["git", "reset", "-q"], cwd=repo, check=True, env=env)
+            (repo / "test_app.py").write_text("")
+            self.assertEqual(run_agent("harness", "check", str(repo)).returncode, 0)
+            (repo / file).unlink()
+            (repo / "test_app.py").write_text("def test_old():\n    pass\n")
 
     def test_harness_doctor(self):
         r = run_agent("harness", "doctor")

@@ -7,7 +7,7 @@ use std::path::Path;
 use super::book::{self, branch, called, climb, find, find_mut, handing_in, item_mut, left};
 use super::land::{self, Landed};
 use super::worker::{release, rest_of};
-use super::{check, ladder, Words};
+use super::{builder, check, ladder, Words};
 use crate::copies::git_ok;
 use crate::repo::{git, git_fine, me, quote, short, text, Fields, Repo};
 use crate::{stop, Result};
@@ -24,7 +24,7 @@ pub(super) fn review(repo: &Repo, words: &Words) -> Result<()> {
     })?;
     let path = repo.slot(task.text("slot"));
     let base = git(caller, &["merge-base", &repo.main, "HEAD"], &path)?;
-    let mut said = format!("Review bundle {} in {}. The project's check passes already, so do not run it again.", called(&task), quote(&text(&path)));
+    let mut said = format!("Review bundle {} in {}. The project's check passes already, so do not run it again. To build or try something, from there: agent task build \"COMMAND\"", called(&task), quote(&text(&path)));
     for item in task.list("items").iter().filter(|item| item.str("state") == "done") {
         said += &format!("\n  {}. {}\n     The worker: {}", item.int("n"), item.str("words"), item.str("said"));
         said += &rest_of(item);
@@ -75,35 +75,53 @@ fn judged(repo: &Repo, id: i64) -> Result<Value> {
 
 pub(super) fn pass(repo: &Repo, words: &Words) -> Result<()> {
     let id = words.id()?;
-    let _held = repo.lock(&format!("handin-{id}"), "This bundle is being put on main already.", None)?;
+    if builder::has_job(repo, id, "settle") {
+        return builder::job(repo, &["settle", &id.to_string()]); // Who asked before was stopped: the same answer.
+    }
+    if builder::has_job(repo, id, "fail") {
+        return stop("This bundle failed its review already, and the builder is at it.");
+    }
+    if let (Err(_), Some(answer)) = (judged(repo, id), builder::unheard(repo, id, "settle")) {
+        return builder::hear(repo, &answer);
+    }
+    let held = repo.lock(&format!("handin-{id}"), "This bundle is being put on main already.", None)?;
     judged(repo, id)?;
     repo.change(|book| {
         find_mut(book, id)?["passed"] = true.into();
         Ok(())
     })?;
-    settle(repo, id)
+    drop(held);
+    builder::job(repo, &["settle", &id.to_string()])
 }
 
 /// `agent task land`: what passed and was held, or what nobody has room to review.
 pub(super) fn land(repo: &Repo, words: &Words) -> Result<()> {
     let id = words.id()?;
-    if handing_in(repo, id) {
+    if handing_in(repo, id) && !builder::has_job(repo, id, "settle") {
         return stop("This bundle is being put on main already.");
     }
-    let _held = repo.lock(&format!("handin-{id}"), "This bundle is being put on main already.", None)?;
     let task = find(&repo.read()?, id)?.clone();
+    if let (false, Some(answer)) = (matches!(task.str("state"), "ready" | "review"), builder::unheard(repo, id, "settle")) {
+        return builder::hear(repo, &answer);
+    }
     match task.str("state") {
         "ready" => {}
         "review" if ladder::reviewer(repo.caller, &task).is_none() => {}
         "review" => return stop(format!("Another provider has room to review bundle {id}. Run: agent task")),
         state => return stop(format!("Bundle {id} is {state}, so it cannot land now. Run: agent task")),
     }
-    settle(repo, id)
+    builder::job(repo, &["settle", &id.to_string()])
 }
 
-/// Lands a finished bundle whose worker has ended, or says what becomes of it.
-fn settle(repo: &Repo, id: i64) -> Result<()> {
+/// Lands a finished bundle whose worker has ended, or says what becomes of it. Only the builder runs this.
+pub(super) fn settle(repo: &Repo, id: i64) -> Result<()> {
+    let _held = repo.lock(&format!("handin-{id}"), "", None)?;
     let task = find(&repo.read()?, id)?.clone();
+    match task.str("state") {
+        "review" | "ready" => {}
+        "accepted" => return Ok(repo.caller.say(format!("Bundle {id} is on {}.", repo.main))), // The builder was stopped just after.
+        state => return stop(format!("Bundle {id} is {state}, so it cannot land now. Run: agent task")),
+    }
     let path = repo.slot(task.text("slot"));
     let (state, fault) = match land::finish(repo, id, &path)? {
         Landed::Yes(commit) => {
@@ -116,6 +134,9 @@ fn settle(repo: &Repo, id: i64) -> Result<()> {
     };
     repo.change(|book| {
         let task = find_mut(book, id)?;
+        if !matches!(task.str("state"), "review" | "ready") {
+            return Ok(()); // Dropped meanwhile.
+        }
         task["state"] = state.into();
         task["fault"] = fault.as_str().into();
         if state == "waiting" {
@@ -129,20 +150,40 @@ fn settle(repo: &Repo, id: i64) -> Result<()> {
 
 pub(super) fn fail(repo: &Repo, words: &Words) -> Result<()> {
     let id = words.id()?;
-    let _held = repo.lock(&format!("handin-{id}"), "This bundle is being put on main already.", None)?;
+    if builder::has_job(repo, id, "settle") || handing_in(repo, id) && !builder::has_job(repo, id, "fail") {
+        return stop("This bundle is being put on main already.");
+    }
+    if let (Err(_), Some(answer)) = (judged(repo, id), builder::unheard(repo, id, "fail")) {
+        return builder::hear(repo, &answer);
+    }
     let task = judged(repo, id)?;
-    let mut failed = BTreeMap::new();
-    let pairs = &words.given[1..];
+    named(&task, &words.given[1..])?;
+    let words: Vec<&str> = ["fail"].into_iter().chain([words.at(0).trim_start_matches('#')]).chain(words.given[1..].iter().map(String::as_str)).collect();
+    builder::job(repo, &words)
+}
+
+/// The items that a reviewer names, and why.
+fn named(task: &Value, pairs: &[impl AsRef<str>]) -> Result<BTreeMap<i64, String>> {
+    let (id, mut failed) = (task.id(), BTreeMap::new());
     if pairs.len() % 2 != 0 {
         return stop(format!("Each item needs its number and why: agent task fail {id} N \"WHY\" [N \"WHY\"...]"));
     }
     for pair in pairs.chunks(2) {
-        let number: i64 = pair[0].parse().or_else(|_| stop(format!("'{}' is no number of an item.", pair[0])))?;
-        if !book::items(&task, "done").iter().any(|item| item.int("n") == number) {
+        let number: i64 = pair[0].as_ref().parse().or_else(|_| stop(format!("'{}' is no number of an item.", pair[0].as_ref())))?;
+        if !book::items(task, "done").iter().any(|item| item.int("n") == number) {
             return stop(format!("Bundle {id} has no finished item {number}."));
         }
-        failed.insert(number, pair[1].clone());
+        failed.insert(number, pair[1].as_ref().to_string());
     }
+    Ok(failed)
+}
+
+/// What a reviewer found broken is open again, and all else lands. Only the builder runs this.
+pub(super) fn failed(repo: &Repo, id: i64, pairs: &[&str]) -> Result<()> {
+    let _held = repo.lock(&format!("handin-{id}"), "", None)?;
+    let task = find(&repo.read()?, id)?.clone();
+    in_review(&task)?;
+    let failed = named(&task, pairs)?;
     let path = repo.slot(task.text("slot"));
     let good = left(&task) - failed.len();
     let went = if good > 0 { part(repo, &task, &path, &failed)? } else { None };
@@ -172,7 +213,6 @@ pub(super) fn fail(repo: &Repo, words: &Words) -> Result<()> {
 /// Puts all but the failed items on main, where they can stand without them. What failed stays on the bundle's branch.
 fn part(repo: &Repo, task: &Value, path: &Path, failed: &BTreeMap<i64, String>) -> Result<Option<String>> {
     let (caller, id) = (repo.caller, task.id());
-    let _one = repo.lock("land", "", Some(task))?;
     if land::bring_in_main(repo, task, path)?.is_some() {
         git(caller, &["merge", "--abort"], path)?;
         return Ok(None);
@@ -202,6 +242,12 @@ fn part(repo: &Repo, task: &Value, path: &Path, failed: &BTreeMap<i64, String>) 
         return back();
     }
     rest["checked"] = json!([git(caller, &["rev-parse", "HEAD"], path)?, base]);
+    // Others landed while this was checked.
+    let _one = repo.lock("land", "", Some(task))?;
+    if land::bring_in_main(repo, &rest, path)?.is_some() {
+        git(caller, &["merge", "--abort"], path)?;
+        return back();
+    }
     let Landed::Yes(commit) = land::put_on_main(repo, &rest, path)? else { return back() };
     // The failed items go on from what is on main now.
     git(caller, &["checkout", "-q", "-B", &branch(id), &commit], path)?;

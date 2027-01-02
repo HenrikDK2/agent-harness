@@ -146,7 +146,17 @@ fn behind(words: &[String]) -> &[String] {
 /// Whether this compiles or runs compiled tests, so that it waits for its turn (`agent_base::turn`). What only starts a program does not:
 /// that can run for hours. Nor does one that also hands in: the check takes a turn of its own, and would wait for this one.
 pub fn heavy(command: &str) -> bool {
-    if !names_a_tool(command) || guard::checks(command) {
+    !guard::checks(command) && compiles(command, false)
+}
+
+/// The same for what a worker may not run in its copy, as the builder does it: here also all that starts a program it first
+/// compiles, and the tests and builds of tools that compile nothing.
+pub fn for_the_builder(command: &str) -> bool {
+    compiles(command, true)
+}
+
+fn compiles(command: &str, all_tools: bool) -> bool {
+    if !names_a_tool(command) {
         return false;
     }
     let verbs = ["build", "b", "test", "t", "bench", "check", "clippy", "nextest", "rustc", "compile", "--build", "make", "ninja", "build-exe", "build-lib"];
@@ -159,8 +169,29 @@ pub fn heavy(command: &str) -> bool {
             }
             let asks = words.iter().any(|word| ["--help", "--version", "--list"].contains(&word.as_str()));
             let light = matches!(words.first().map(String::as_str), None | Some("npm" | "pnpm" | "yarn" | "pytest" | "py.test"));
-            !asks && !light && verbs.contains(&verb_of(&words).rsplit(' ').next().unwrap_or_default())
+            let verb = verb_of(&words);
+            let verb = verb.rsplit(' ').next().unwrap_or_default();
+            if all_tools && !asks && (light && !words.is_empty()) {
+                // A script of theirs says by its name what it is: `npm run dev` goes on for hours.
+                return verb == "pytest" || words.iter().skip(1).any(|word| ["test", "build"].iter().any(|what| word.split(':').next() == Some(what)));
+            }
+            !asks && !light && (verbs.contains(&verb) || all_tools && matches!(verb, "run" | "r"))
         })
+    })
+}
+
+/// The same for a whole command that the builder is asked for, in the folder `at`.
+pub fn wasteful(command: &str, at: &Path, top: &Path, gitdir: &Path) -> Option<String> {
+    let (all, _) = rules::commands(command, 0).ok()?;
+    if let Some(why) = super::shell::shared_pile(command) {
+        return Some(why.into());
+    }
+    all.iter().find_map(|each| {
+        let mut words: Vec<String> = rules::without_wrappers(rules::bare(each)).iter().map(|word| word.1.clone().unwrap_or_else(|| word.0.clone())).collect();
+        if let Some(tool) = words.first_mut().filter(|tool| TOOLS.contains(&tool.rsplit('/').next().unwrap_or_default())) {
+            *tool = tool.rsplit('/').next().unwrap_or_default().into();
+        }
+        sentence(&words, at, top, gitdir)
     })
 }
 

@@ -4,7 +4,6 @@ use crate::sys;
 use std::collections::HashSet;
 use std::ffi::{CString, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -34,31 +33,6 @@ fn main_ref(gitdir: &Path, checkout: Option<&Path>) -> Result<PathBuf, String> {
         }
     }
     Err("the branch that work goes to is not found".into())
-}
-
-/// `packed-refs` is read-only in the room, and git must write it to drop a ref that is in it. So the stash, which the
-/// commands of a room do pop, is first given a file of its own, under git's own lock.
-fn unpack_stash(gitdir: &Path) {
-    let file = gitdir.join("packed-refs");
-    if !text(&file).contains(" refs/stash\n") {
-        return;
-    }
-    let lock = gitdir.join("packed-refs.lock");
-    let Ok(mut new) = OpenOptions::new().write(true).create_new(true).open(&lock) else { return };
-    let said = text(&file);
-    let mut rest = String::new();
-    let mut taken = None;
-    for line in said.split_inclusive('\n') {
-        match line.trim_end().split_once(' ') {
-            Some((sum, "refs/stash")) => taken = Some(sum.to_string()),
-            _ => rest.push_str(line),
-        }
-    }
-    let own = gitdir.join("refs/stash");
-    let done = taken.is_some_and(|sum| own.is_file() || fs::write(&own, format!("{sum}\n")).is_ok());
-    if !done || new.write_all(rest.as_bytes()).is_err() || fs::rename(&lock, &file).is_err() {
-        let _ = fs::remove_file(&lock);
-    }
 }
 
 /// Where it is kept whether the room can be made here: for this boot, and apart for each sandbox that this may run in.
@@ -234,7 +208,6 @@ pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen, own: Option<&Pa
     for folder in &notes {
         let _ = fs::create_dir_all(folder);
     }
-    unpack_stash(gitdir);
     let user = switches(gitdir);
     let git = pointers(gitdir, &slots(gitdir, &caches), agent, &here)?;
     own_user(libc::CLONE_NEWNS)?;
@@ -281,6 +254,11 @@ pub(super) fn cover(gitdir: &Path, agent: &str, screen: &Screen, own: Option<&Pa
             shut.push(log);
         }
     }
+    // All copies have one stash. Nothing goes in, also not by a script: git notes each in this file first.
+    let log = gitdir.join("logs/refs/stash");
+    let _ = fs::create_dir_all(log.parent().unwrap_or(gitdir));
+    let _ = OpenOptions::new().append(true).create(true).open(&log);
+    shut.push(log);
     shut.extend(std::env::current_exe().ok());
     shut.extend(user);
     shut.extend(git.shut);

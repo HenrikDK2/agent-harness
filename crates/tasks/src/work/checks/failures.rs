@@ -150,6 +150,11 @@ pub(super) fn same_words(text: &str, cwd: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// What a line of a check says, whenever it ran.
+pub(crate) fn same(line: &str) -> String {
+    same_words(line, "")
+}
+
 /// The last lines that say something, without what differs between two runs.
 pub fn bare(text: &str, cwd: &Path, last: usize) -> Vec<String> {
     let cwd = cwd.to_string_lossy();
@@ -365,10 +370,11 @@ pub(crate) fn added(ours: &Value, theirs: &Value) -> Vec<String> {
 /// Each asked line gets one answer. A repeated answer can only answer a repeated question.
 pub(crate) struct Answers {
     pub failed: Vec<String>,
+    /// What was asked and got none.
+    pub open: Vec<String>,
 }
 
-/// None when one got no answer, unless `some` are enough.
-pub(crate) fn answers(asked: &[String], said: &str, cwd: &Path, some: bool) -> Option<Answers> {
+pub(crate) fn answers(asked: &[String], said: &str, cwd: &Path) -> Answers {
     let mut waiting = BTreeMap::new();
     for line in asked {
         *waiting.entry(same_words(line, "")).or_insert(0) += 1;
@@ -388,7 +394,14 @@ pub(crate) fn answers(asked: &[String], said: &str, cwd: &Path, some: bool) -> O
             }
         }
     }
-    (some || waiting.values().all(|left| *left == 0)).then_some(Answers { failed })
+    let mut open: Vec<String> = Vec::new();
+    for line in asked {
+        if let Some(left) = waiting.get_mut(&same_words(line, "")).filter(|left| **left > 0) {
+            *left -= 1;
+            open.push(line.clone());
+        }
+    }
+    Answers { failed, open }
 }
 
 pub(super) fn strings(list: &Value) -> Vec<String> {

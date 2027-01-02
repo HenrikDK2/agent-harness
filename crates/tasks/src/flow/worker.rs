@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::book::{branch, called, climb, find, find_mut, held_by, item_mut, items, places, split, who};
 use super::bundle;
 use super::land::{self, Landed};
-use super::{check, ladder, Words};
+use super::{builder, check, known, ladder, Words};
 use crate::copies::{conflicts, copy_live, disk, git_ok, marked, no_link_on_the_way, prepare, save_leftovers, tidy};
 use crate::landing::secret;
 use crate::repo::{event, git, git_file, me, names, now, path as named, quote, short, text, Fields, Repo};
@@ -69,6 +69,14 @@ pub(super) fn take(repo: &Repo, id: i64) -> Result<()> {
         }
         return Err(why);
     }
+    if !task.is("quick") {
+        // Its $TMPDIR is that of its copy, wherever its commands start.
+        let note = agent_walls::room::copy_note(repo.home.parent().unwrap_or(&repo.home), caller.var("T3CODE_THREAD_ID"), caller.var("AGENT_ID"));
+        if let Some(folder) = note.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(note, task.text("slot"))?;
+    }
     tell_work(repo, find(&repo.read()?, id)?)
 }
 
@@ -104,7 +112,7 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
     let (caller, id) = (repo.caller, task.id());
     let path = repo.slot(task.text("slot"));
     let mut said = if task.is("quick") {
-        format!("Your copy of the code: {}\nEdit there, then: agent task done {id} \"WHAT CHANGED\"   It runs the project's check and puts it on {}.", quote(&text(&path)), repo.main)
+        format!("Your copy of the code: {}\nEdit there. Build or test what you changed: agent task build \"COMMAND\"   Then: agent task done {id} \"WHAT CHANGED\"   It runs the project's check and puts it on {}.", quote(&text(&path)), repo.main)
     } else {
         format!("Bundle {}. Your copy of the code, work only there: cd {}", called(task), quote(&text(&path)))
     };
@@ -120,13 +128,18 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
             said += &format!("\nAnother worker read the code for this before. What it found:\n{}", task.str("found"));
         }
         said += &given(repo, &path)?;
+        if disk::give_scratch(repo, task) {
+            said += "\nThe scratch files of the worker before you are in $TMPDIR.";
+        }
         said += &format!(
-            "\nDo the items in the order that suits you, each to the end. Write first, compile seldom: builds and tests of all workers wait in one line, so change all that belongs together, then a type check, then only the tests of what you changed.\n\
+            "\nDo the items in the order that suits you, each to the end. One builder compiles and tests for all workers, with everybody's changes at once, and tells you only of your own errors: agent task build \"COMMAND\"   It takes your copy as it is at that moment, so start it in the background and go on writing. Was it stopped, or did it take too long? Run the same again, and you get the answer. Ask for a type check, then only for the tests of what you changed. What a command writes for you goes to $TMPDIR. For a picture or a measurement of speed, which the changes of others would alter: --alone. Never build or test in the copy itself.\n\
+             Scratch files go into $TMPDIR, never straight into /tmp, which is emptied when the computer starts. It is gone when the bundle is over.\n\
              After each: agent task done {id} N \"WHAT CHANGED, AND HOW YOU SAW IT WORK\"   The last one runs the project's check, with all tests of what you touched, and hands all of it in.\n\
               Start no helpers for the work itself. Large is no reason to give up. Is an item too much for one go? Finish a first part that works by itself: agent task done {id} N \"WHAT WORKS\" --rest \"THE NEXT STEP\"...   Each step gets its own worker after you. Cannot do it? agent task stuck {id} \"WHY, AND WHAT YOU FOUND\"{}. Only the user can decide? agent task ask {id} \"QUESTION\"",
             if items(task, "open").len() > 1 { ", and only if open items rest on each other: --order N N..., the one you began first. What is finished is handed in, and each open item gets its own worker" } else { "" }
         );
     }
+    said += "\nNeeds it a test? First look for one that has the setup already (agent find), and add your case there. Only if none fits, write a new one: one flow through the real program that goes through all cases, never one test for each. Two that share a setup become one. `agent harness check` refuses more than 2 new tests in a change.";
     said += "\nIs it something to be looked at (a model, a picture, an animation, a screen)? Its outline comes first, then the details: run `agent task art` before you begin.";
     let direct = repo.config().direct.join(", ");
     if !direct.is_empty() {
@@ -152,6 +165,8 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
 
 /// Rules in folders of the project, up to so many characters. Beyond that only where they are.
 const RULES: usize = 4000;
+/// So many faults of main are named.
+const FAULTS: usize = 30;
 
 /// What every worker looked up first, each in several calls: the state of its copy and the rules of the project's folders.
 fn given(repo: &Repo, path: &Path) -> Result<String> {
@@ -162,6 +177,11 @@ fn given(repo: &Repo, path: &Path) -> Result<String> {
         format!("\nYour copy holds work already: git log --stat {}..HEAD. ", repo.main)
     };
     said += "No help, settings, git status or log have to be read first.";
+    let faults = known::Main::read(repo, &git(caller, &["rev-parse", &repo.main], path)?)?.faults();
+    if !faults.is_empty() {
+        let more = if faults.len() > FAULTS { format!("\n  and {} more", faults.len() - FAULTS) } else { String::new() };
+        said += &format!("\n{} fails with this already, so it is not yours and does not count: do not look into it.\n  {}{more}", repo.main, faults.iter().take(FAULTS).map(|line| short(line, 200)).collect::<Vec<_>>().join("\n  "));
+    }
     let files: Vec<String> = names(caller, &["ls-files"], path)?.into_iter().filter(|name| name.ends_with("/AGENTS.md")).collect();
     let texts: Vec<(String, String)> = files.iter().filter_map(|name| {
         let file = path.join(name);
@@ -239,6 +259,9 @@ fn numbers(items: &[&Value]) -> String {
 
 pub(super) fn done(repo: &Repo, words: &Words) -> Result<()> {
     let (caller, id) = (repo.caller, words.id()?);
+    if let (Err(_), Some(answer)) = (mine(repo, id), builder::unheard(repo, id, "hand-in")) {
+        return builder::hear(repo, &answer);
+    }
     let (task, path) = mine(repo, id)?;
     let _held = repo.lock(&format!("finish-{}", task.text("slot")), "`done` runs for this bundle already. Wait for that one.", None)?;
     let mut rest: Vec<&str> = words.given[1..].iter().map(String::as_str).collect();
@@ -268,8 +291,11 @@ pub(super) fn done(repo: &Repo, words: &Words) -> Result<()> {
         let task = find_mut(book, id)?;
         task["head"] = head.as_str().into();
         task["fault"] = "".into();
+        task["gone"] = false.into();
+        let tries = task.list("tries").len();
         if let Some(number) = number {
             let item = item_mut(task, number)?;
+            item["try"] = tries.into();
             item["state"] = "done".into();
             item["said"] = what.into();
             item.list_mut("commits").extend(made.lines().map(Value::from));
@@ -285,10 +311,21 @@ pub(super) fn done(repo: &Repo, words: &Words) -> Result<()> {
         }
         Ok(find(book, id)?.clone())
     })?;
+    if let (Some(number), false) = (number, steps.is_empty()) {
+        let made: Vec<i64> = items(&task, "done").iter().find(|item| item.int("n") == number).map(|item| item.list("rest").iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+        disk::copy_scratch(repo, &task, &made);
+    }
     if still_open(repo, &task)? {
         return Ok(());
     }
-    hand_in(repo, id, &path)
+    bundle::learn(repo, id)?;
+    give_in(repo, id, &path)
+}
+
+/// The builder takes it from here: it goes on also when this command, its app or the computer is stopped.
+fn give_in(repo: &Repo, id: i64, path: &Path) -> Result<()> {
+    let head = git(repo.caller, &["rev-parse", "HEAD"], path)?;
+    builder::job(repo, &["hand-in", &id.to_string(), &head])
 }
 
 /// Says what is left, with what came in meanwhile. False when nothing is.
@@ -369,11 +406,18 @@ fn commit(repo: &Repo, path: &Path, message: &str) -> Result<()> {
     Ok(())
 }
 
-/// The program looks first, and only what it finds right costs a reviewer's time.
-fn hand_in(repo: &Repo, id: i64, path: &Path) -> Result<()> {
+/// The program looks first, and only what it finds right costs a reviewer's time. Only the builder runs this.
+pub(super) fn hand_in(repo: &Repo, id: i64) -> Result<()> {
     let caller = repo.caller;
     let handing = repo.lock(&format!("handin-{id}"), "", None)?;
     let task = find(&repo.read()?, id)?.clone();
+    match task.str("state") {
+        "running" => {}
+        "review" => return Ok(caller.say(HANDED_IN)), // The builder was stopped just after.
+        "accepted" => return Ok(caller.say(format!("On {}. Report in a few lines what changed, and stop.", repo.main))),
+        state => return stop(format!("Bundle {id} is {state}, not yours to go on with. Report that and stop.")),
+    }
+    let path = &repo.slot(task.text("slot"));
     if still_open(repo, &task)? {
         return Ok(()); // It joined as this began.
     }
@@ -414,13 +458,15 @@ fn hand_in(repo: &Repo, id: i64, path: &Path) -> Result<()> {
         event(book, "handed in", json!({"task": id}));
         Ok(())
     })?;
-    caller.say("Handed in: the check passes, and a reviewer looks at it next. You are done. Report in a few lines what changed, and stop.");
+    caller.say(HANDED_IN);
     Ok(())
 }
 
 pub(super) fn conflict(repo: &Repo, id: i64, files: &[String]) -> String {
     format!("{} changed the same places. Edit both versions into one in your copy, then: agent task done {id}\n  {}", repo.main, files.join("\n  "))
 }
+
+const HANDED_IN: &str = "Handed in: the check passes, and a reviewer looks at it next. You are done. Report in a few lines what changed, and stop.";
 
 /// The same worker mends it, as it knows the work. After some times a stronger one does.
 fn check_failed(repo: &Repo, id: i64, why: &str) -> Result<()> {
@@ -458,8 +504,17 @@ pub(super) fn release(repo: &Repo, task: &mut Value) -> Result<()> {
         save_leftovers(caller, &path, &called(task), &branch(task.id()))?;
         git(caller, &["checkout", "-q", "--detach"], &path)?;
     }
+    for note in std::fs::read_dir(repo.home.join("workers")).into_iter().flatten().flatten() {
+        if std::fs::read_to_string(note.path()).is_ok_and(|slot| slot == task.text("slot")) {
+            let _ = std::fs::remove_file(note.path());
+        }
+    }
+    builder::left(repo, &task.text("slot"), task.id());
     agent_walls::room::end_left(&repo.home.join("logs"), &task.text("slot"));
-    disk::task_ended(repo, &task.text("slot"), task);
+    disk::keep_scratch(repo, task);
+    if matches!(task.str("state"), "accepted" | "dropped") {
+        disk::task_ended(repo, task);
+    }
     task["slot"] = Value::Null;
     Ok(())
 }
@@ -504,8 +559,10 @@ pub(super) fn stuck(repo: &Repo, words: &Words) -> Result<()> {
         let made = repo.change(|book| {
             let begun = !untouched(repo, &path)?;
             release(repo, find_mut(book, id)?)?;
+            bundle::too_much(book, id, &open)?;
             split(book, id, &open, chain, begun, words.at(1))
         })?;
+        disk::copy_scratch(repo, find(&repo.read()?, id)?, &made);
         caller.say(format!("Each item is a bundle of its own now: {}. Their workers are told what you found, and bundle {id} goes on from what you changed. Report in a few lines and stop.", numbers(&made)));
         return Ok(());
     }
@@ -514,8 +571,10 @@ pub(super) fn stuck(repo: &Repo, words: &Words) -> Result<()> {
     tidy(caller, &path)?;
     save_leftovers(caller, &path, &called(&task), &branch(id))?;
     let whole = git(caller, &["rev-parse", "HEAD"], &path)?;
+    bundle::learn(repo, id)?;
     let made = repo.change(|book| {
         let begun = whole != head;
+        bundle::too_much(book, id, &open)?;
         let made = split(book, id, &open, chain, begun, words.at(1))?;
         if begun {
             git(caller, &["branch", "-f", &branch(made[0]), &whole], &path)?;
@@ -525,8 +584,9 @@ pub(super) fn stuck(repo: &Repo, words: &Words) -> Result<()> {
     if whole != head {
         git(caller, &["reset", "-q", "--hard", head], &path)?;
     }
+    disk::copy_scratch(repo, &task, &made);
     caller.say(format!("Each open item is a bundle of its own now: {}. Their workers are told what you found. What you finished is handed in:", numbers(&made)));
-    hand_in(repo, id, &path)
+    give_in(repo, id, &path)
 }
 
 pub(super) fn ask(repo: &Repo, words: &Words) -> Result<()> {
@@ -552,12 +612,27 @@ pub(super) fn gone(repo: &Repo, words: &Words) -> Result<()> {
     if repo.worker_slot().is_some() {
         return Err(Error::Stop("Only the lead says so. Do you give up? agent task stuck".into()));
     }
+    if builder::has_job(repo, id, "hand-in") {
+        // Its work goes on without it. Does it come back, then for the next worker (`came_back`).
+        repo.change(|book| {
+            find_mut(book, id)?["gone"] = true.into();
+            Ok(())
+        })?;
+        if builder::has_job(repo, id, "hand-in") {
+            repo.caller.say(format!("The builder has bundle {id}: it is checked, and goes on by itself. Nothing is lost. Something wrong with it? Then it waits for a new worker by itself."));
+            return super::lead::screen(repo);
+        }
+        if find(&repo.read()?, id)?.str("state") != "running" {
+            return super::lead::screen(repo);
+        }
+    }
     crate::checks::stop_running(repo, id);
     if let Some(last) = find(&repo.read()?, id)?.list("tries").last() {
         if last.str("app") == LENDER.name() && now() - last.num("at") < AT_ONCE {
             usage::failed(repo.caller, Provider::of_model(last.str("model")).is_some_and(|maker| maker != LENDER));
         }
     }
+    let fault = super::builder::take(repo, id, "hand-in");
     repo.change(|book| {
         let task = find_mut(book, id)?;
         match task.str("state") {
@@ -570,9 +645,36 @@ pub(super) fn gone(repo: &Repo, words: &Words) -> Result<()> {
         }
         release(repo, task)?;
         task["state"] = "waiting".into();
+        task["gone"] = false.into();
+        if let Some(why) = fault.as_deref() {
+            task["fault"] = why.trim().into();
+        }
         event(book, "gone", json!({"task": id}));
         Ok(())
     })?;
     super::lead::screen(repo)
+}
+
+/// What was handed in is not through. Its worker mends it, or, where that one is gone, the next one. Whether nobody is there
+/// to hear the answer. The minutes that the worker waited for it are not its work.
+pub(super) fn came_back(repo: &Repo, id: i64, why: &str, waited: f64) -> Result<bool> {
+    repo.change(|book| {
+        let Ok(task) = find_mut(book, id) else { return Ok(false) };
+        if task.str("state") != "running" {
+            return Ok(false);
+        }
+        if let Some(last) = task.list_mut("tries").last_mut() {
+            last["waited"] = (last.num("waited") + waited).into();
+        }
+        if !task.is("gone") {
+            return Ok(false);
+        }
+        release(repo, task)?;
+        task["state"] = "waiting".into();
+        task["gone"] = false.into();
+        task["fault"] = why.trim().into();
+        event(book, "gone", json!({"task": id}));
+        Ok(true)
+    })
 }
 
