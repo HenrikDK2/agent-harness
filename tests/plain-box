@@ -60,8 +60,9 @@ is 2 "forced push" guard "git push -f"
 is 0 "" agent harness check .
 is 0 "AGENTS.md:    ok" agent harness doctor
 is 0 "walls:        none" agent harness doctor
-# Nobody can repair it here, so it is no problem and the lead is not told to warn the user.
-is 0 "problems:     none" agent harness doctor
+# Nobody can repair it here, so there is no warning and the lead is not told to warn the user.
+unwarned_doctor() { ! "$@" agent harness doctor | grep WARNING; }
+is 0 "" unwarned_doctor env
 unwarned() {
     said=$(T3CODE_THREAD_ID=lead agent task 2>&1) || return
     case $said in *wall*) echo "$said"; return 1 ;; esac
@@ -69,7 +70,7 @@ unwarned() {
 is 0 "" unwarned
 # It is one where there is a screen to protect, or where the walls were there before. cloud-setup.sh noted that this
 # machine is thrown away, so here a screen alone is not one.
-is 0 "problems:     none" env DISPLAY=:0 agent harness doctor
+is 0 "" unwarned_doctor env DISPLAY=:0
 is 0 "cannot wall agents off" env DISPLAY=:0 HOME=/tmp/own XDG_CONFIG_HOME=/home/u/.config agent harness doctor
 mkdir -p /tmp/had/.local/state/agent-harness && : >/tmp/had/.local/state/agent-harness/walls-worked && : >/tmp/had/.local/state/agent-harness/throwaway
 is 0 "cannot wall agents off" env HOME=/tmp/had XDG_CONFIG_HOME=/home/u/.config agent harness doctor

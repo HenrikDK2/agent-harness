@@ -49,6 +49,10 @@ pub(super) fn screen(repo: &Repo) -> Result<()> {
     if !told.is_empty() {
         caller.say(told);
     }
+    // Inside a room they are there, and no second one can be tried.
+    if caller.var_os("AGENT_ROOM").is_none() && agent_walls::room::walls_missed() {
+        caller.say(format!("Tell the user once: {}", agent_walls::room::UNWALLED));
+    }
     if let Some(said) = disk::said(repo) {
         caller.say(said);
     }

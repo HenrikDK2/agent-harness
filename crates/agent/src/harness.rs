@@ -89,6 +89,9 @@ fn doctor() -> i32 {
     // Inside a room they are there, and no second one can be tried.
     let walls = std::env::var_os("AGENT_ROOM").is_some() || crate::room::walls();
     println!("walls:        {}", if walls { "ok" } else { "none: this computer cannot make them, so commands run without them" });
+    if !walls && crate::room::walls_missed() {
+        println!("WARNING:      {}", crate::room::UNWALLED);
+    }
     i32::from(!(rules && runs))
 }
 

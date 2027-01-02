@@ -219,6 +219,7 @@ class BrokenInto(TaskCase):
         self.assertEqual((done.returncode, done.stderr), (5, ""), done.stdout)
         self.assertTrue(done.stdout.startswith("out\n"), done.stdout)
         self.assertIn("Nothing is open", done.stdout)
+        self.assertIn("cannot wall agents off", done.stdout)
 
     # ---- further ways out that were tried
 

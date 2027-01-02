@@ -113,6 +113,8 @@ fn screen() -> bool {
     set("DISPLAY").is_some() || set("WAYLAND_DISPLAY").is_some() || has(&runtime, "wayland-") || has(Path::new("/tmp/.X11-unix"), "X")
 }
 
+pub const UNWALLED: &str = "This computer cannot wall agents off, so their commands can reach your screen and the main copy of your projects.";
+
 /// Missing walls are worth a warning where they worked before, or where there is a screen to protect. A cloud's container
 /// that never had them has neither, and nobody can repair it there. A virtual screen of a machine that is thrown away is
 /// none of the user's: cloud-setup.sh notes such a machine as `throwaway`. That note silences this warning and lifts the

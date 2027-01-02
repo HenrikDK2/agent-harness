@@ -25,5 +25,5 @@ pub use door::{ASKER, GONE, door, serve_task};
 pub use left::end_left;
 pub use processes::all_below;
 pub use runner::{forget, main};
-pub use walls::{NOTES, throwaway, walls, walls_file, walls_missed};
+pub use walls::{NOTES, UNWALLED, throwaway, walls, walls_file, walls_missed};
 pub use who::{walled, below_this, made_a_room, registers, room_of};

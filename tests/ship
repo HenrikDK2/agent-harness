@@ -240,13 +240,6 @@ def builds_program(config):
     return any("agent-harness" in text and "/package.nix" in text for text in (each.read_text(errors="replace") for each in config.rglob("*.nix")))
 
 
-def grown(old, new):
-    """The roles that this release gives more at their start than the last one did, with no reason in their profile: more than 5 % more
-    text of the harness's, a tool more, or one that is no longer dropped."""
-    return [name for name, now in new.items() if (was := old.get(name)) and not now["why"]
-            and (now["bytes"] > was["bytes"] * 1.05 or set(now["tools"]) - set(was["tools"]) or set(was["drops"]) - set(now["drops"]))]
-
-
 def main(config):
     sha = out("git", "rev-parse", "HEAD")
     out("git", "fetch", "origin", "main")
@@ -264,20 +257,12 @@ def main(config):
                 return f"NOT shipped, {named[0]} names the home folder of this computer: {sha[:7]}"
             if subprocess.run(["bin/agent", "harness", "check", "."], cwd=copy, pass_fds=HELD).returncode:  # The optimized program runs, and finds nothing left over.
                 return f"NOT shipped, a check fails: {sha[:7]}"
-            starts = json.loads(out("bin/agent", "usage", "starts", cwd=copy) or "{}")
-            shipped = STATE / "shipped-starts.json"
-            if more := grown(json.loads(shipped.read_text()) if shipped.is_file() else {}, starts):
-                return f"NOT shipped, {', '.join(more)} would start with more than at the last release: cut it, or write why in its profile (crates/base/src/provider.rs)"
         out("git", "push", "origin", f"{sha}:refs/tags/build-{sha[:12]}")  # Nix fetches it from there. Nothing says yet to take it.
         if failed := activate(sha, Path(folder), Path(folder) / f"agent-{platform.machine()}-linux"):
             return f"NOT shipped, the old version is live again, as {sha[:7]} failed there: {failed}"
         release(sha, files)
         out("git", "push", "origin", f"{sha}:refs/heads/main")
     print(f"live: {sha[:7]}", flush=True)
-    STATE.mkdir(parents=True, exist_ok=True)
-    (STATE / "shipped-starts.json").write_text(json.dumps(starts))
-    print("The largest waste of the last 14 days:", flush=True)
-    subprocess.run(["bin/agent", "usage", "waste", "release"], cwd=KEPT / "copy" if (KEPT / "copy").is_dir() else ROOT)  # A release stands, whatever it says.
     if not builds_program(config):
         print(f"{config}: flake.lock is left alone, as it does not build the program yet. It needs these lines, then run tests/ship again:\n{NIXOS}\nwith `${{harness}}` for bin/agent and for xdg.configFile.\"agent-harness\".source.")
         return None

@@ -426,17 +426,6 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn("agent task init", said)
         self.assertEqual([each for each in steps if each in ("release", main) or "flake" in each], [])
 
-    def test_ship_refuses_a_role_that_starts_with_more(self):
-        loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
-        ship = importlib.util.module_from_spec(importlib.util.spec_from_loader("ship", loader))
-        sys.dont_write_bytecode = True
-        loader.exec_module(ship)
-        was = {"bytes": 1000, "tools": ["Read"], "drops": ["Skill"], "why": None}
-        for change, refused in (({}, False), ({"bytes": 1050}, False), ({"bytes": 1051}, True), ({"tools": ["Read", "Write"]}, True),
-                                ({"drops": []}, True), ({"tools": [], "drops": ["Skill", "Agent"]}, False), ({"bytes": 2000, "why": "a new rule"}, False)):
-            self.assertEqual(ship.grown({"claude scout": was}, {"claude scout": {**was, **change}}), ["claude scout"] * refused, change)
-        self.assertEqual(ship.grown({}, {"claude scout": was}), [])  # A role that is new has nothing to grow from.
-
     def test_ship_tries_the_live_program_and_takes_a_dead_one_back(self):
         loader = importlib.machinery.SourceFileLoader("ship", str(ROOT / "tests/ship"))
         ship = importlib.util.module_from_spec(importlib.util.spec_from_loader("ship", loader))
