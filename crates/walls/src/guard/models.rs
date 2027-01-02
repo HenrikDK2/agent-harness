@@ -260,11 +260,11 @@ impl Call<'_> {
             None => return None,
         };
         let theirs = Provider::of_model(&model).or(other);
-        if !dearest(&model) || review && !never(&model) && theirs.is_some_and(|theirs| theirs != self.app) || self.may(&model, message) {
+        if !dearest(&model) || review && !never(&model) && [theirs, other].into_iter().flatten().any(|each| each != self.app) || self.may(&model, message) {
             return None;
         }
         let Some(middle) = self.size(&model, text(chosen, instance).unwrap_or_default(), false) else { return Some(Err(model)) };
-        let effort = self.maker(&middle).t3_effort();
+        let effort = other.unwrap_or_else(|| self.maker(&middle)).t3_effort();
         let mut new = chosen.clone();
         new.set("model", Value::text(middle));
         new.set("options", Value::object([(effort, Value::text("medium"))]));

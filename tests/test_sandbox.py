@@ -84,7 +84,7 @@ class Sandboxed(TaskCase):
         self.git("commit", "-qm", "first", "--allow-empty", cwd=new)
         self.does(BOX, AGENT, "task", "init", cwd=new)
         for number, when in enumerate(("before", "after"), 1):
-            self.assertIn("agent task start", self.does(BOX, AGENT, "task", "add", f"Fix it {when}", "--new", "Box", cwd=new))
+            self.assertIn("agent task start", self.does(BOX, AGENT, "task", "add", f"small x: Fix it {when}", "--new", "Box", cwd=new))
             self.assertIn(f"Fix it {when}", self.does(BOX, AGENT, "task", "show", str(number), cwd=new))
             self.assertNotIn("has ended", self.does(BOX, AGENT, "task"))
             self.restart()
@@ -94,7 +94,7 @@ class Sandboxed(TaskCase):
         self.new("Outside")
         book = (self.repo / ".git/agent/tasks.json").read_text()
         hidden = ["unshare", "--user", "--map-root-user", "--mount", "--", "sh", "-c", 'mount -t tmpfs none .git/agent && exec "$@"', "sh", *BOX]
-        self.run_in(hidden, AGENT, "task", "add", "In the box only", "--new", "Box")
+        self.run_in(hidden, AGENT, "task", "add", "small x: In the box only", "--new", "Box")
         self.assertEqual((self.repo / ".git/agent/tasks.json").read_text(), book)
 
     def test_the_daemon_answers_the_lookups(self):
@@ -121,7 +121,7 @@ class Sandboxed(TaskCase):
         for number, box in enumerate(([], BOX)):
             first, second, go = (self.base / f"{name}{number}" for name in ("first", "second", "go"))
             command = (f"{AGENT} task > {first}.part 2>&1; mv {first}.part {first}; while [ ! -e {go} ]; do sleep 0.05; done; "
-                       f"{AGENT} task add 'Fix {number}' --new Box > {second} 2>&1; {AGENT} find one a.txt >> {second}; echo two > a.txt")
+                       f"{AGENT} task add 'small x: Fix {number}' --new Box > {second} 2>&1; {AGENT} find one a.txt >> {second}; echo two > a.txt")
             words, how = self.room(box, command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             with subprocess.Popen(words, **how) as running:
                 self.addCleanup(running.kill)
@@ -153,8 +153,8 @@ class Sandboxed(TaskCase):
                 name = f"{number}{restarted:d}"
                 go, own, daemon = (self.base / f"{each}{name}" for each in ("go", "own", "daemon"))
                 # By the room's own door, which is gone with it, and past that, to the daemon.
-                left = (f"while [ ! -e {go} ]; do sleep 0.05; done; {AGENT} task add own --new Box > {own} 2>&1; "
-                        f"env -u AGENT_ROOM {AGENT} task add daemon --new Box > {daemon}.part 2>&1; mv {daemon}.part {daemon}")
+                left = (f"while [ ! -e {go} ]; do sleep 0.05; done; {AGENT} task add small\\ x:own --new Box > {own} 2>&1; "
+                        f"env -u AGENT_ROOM {AGENT} task add small\\ x:daemon --new Box > {daemon}.part 2>&1; mv {daemon}.part {daemon}")
                 words, how = self.room(box, f"(setsid sh -c '{left}' > /dev/null 2>&1 < /dev/null &)", capture_output=True)
                 done = subprocess.run(words, **how, timeout=60)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

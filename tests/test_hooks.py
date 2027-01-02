@@ -86,7 +86,7 @@ class Hooks(unittest.TestCase):
             self.assertIn("in your own copy", guard("Edit", file_path=name), name)
         for command in ("git stash drop", "git stash clear"):
             self.assertIn("saved work", guard("Bash", command=command), command)
-        task("add", "Fix the door", "--new", "Doors")
+        task("add", "small x: Fix the door", "--new", "Doors")
         copy = Path(task("start", "1").split("cd ", 1)[1].split()[0])
         self.assertEqual(guard("Edit", file_path=str(copy / "a.py")), "")
         self.assertEqual(guard("Bash", command=f"git -C {copy} stash drop"), "")

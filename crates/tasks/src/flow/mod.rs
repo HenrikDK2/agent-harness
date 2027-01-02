@@ -31,7 +31,7 @@ pub use again::{again, begin};
 
 pub const USAGE: &str = r#"agent task                            what to do now
 agent task quick "WHAT"               a small change that you make yourself: gives you a copy of the code, no review
-agent task add "WISH"... [--large] [--after ID]   bigger work, in the user's words. The program bundles it by itself: small wishes about the same thing together, a large one alone. --large: each of these takes hours. --after: starts when that bundle is done. Only if the user wants it otherwise: --to ID | --new "NAME"
+agent task add "SIZE ABOUT: WISH"... [--after ID]   bigger work, in the user's words. SIZE: small (minutes), medium (up to an hour), large. ABOUT: one or two words, as in "small doors: The handles are too dark". The program bundles by that: what is small and about the same together, a large one alone. --after: starts when that bundle is done. Only if the user wants it otherwise: --to ID | --new "NAME"
 agent task start ID                   a worker takes a bundle and gets a copy of the code
 agent task done ID N "WHAT CHANGED" [--rest "STEP"...] [--live FILE...]   item N is finished. After the last one: check, hand in. --rest: a first part of it works, and each of these steps follows in a bundle of its own. --live: files edited in the main checkout
 agent task stuck ID "WHY" [--order N N...]   a worker gives up. What is finished is checked and goes to main, and each open item becomes a bundle of its own. --order: these rest on each other, in this order. Is there only one item? A stronger worker goes on
@@ -90,7 +90,7 @@ struct Command {
 const MANY: usize = usize::MAX;
 const COMMANDS: &[Command] = &[
     Command { name: "quick", action: lead::quick, takes: (1, 1), options: &[] },
-    Command { name: "add", action: lead::add, takes: (1, MANY), options: &["--to", "--new", "--after", "--large!"] },
+    Command { name: "add", action: lead::add, takes: (1, MANY), options: &["--to", "--new", "--after"] },
     Command { name: "start", action: worker::start, takes: (1, 1), options: &[] },
     Command { name: "done", action: worker::done, takes: (1, 3), options: &["--live+", "--rest+"] },
     Command { name: "stuck", action: worker::stuck, takes: (2, 2), options: &["--order+"] },

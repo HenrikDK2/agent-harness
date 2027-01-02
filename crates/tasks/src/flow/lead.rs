@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::book::{self, called, find, find_mut, handing_in, held_by, item_mut, items, joinable, left, name_of, places};
+use super::book::{self, called, find, find_mut, handing_in, held_by, item_mut, items, left, name_of, places};
 use super::bundle;
 use super::{ladder, rooms, worker, Words};
 use crate::checks::stop_running;
@@ -12,7 +12,7 @@ use crate::{stop, Result};
 
 const HOW: &str = "You lead. Web search, research, more than 5 files to read: send scouts, one for each separate topic, at most 4, all at once. You compare, judge and write.\n\
 Scripts and small edits you do yourself: agent task quick \"WHAT\" gives you a copy to edit, and no review.\n\
-Bigger work a worker does: agent task add \"THE USER'S WORDS\"... The program bundles it: small wishes about the same thing share a worker, a large one has its own, and all start at once. Each wish is ONE change that can be seen working by itself: is it several systems, write each as a wish. Takes each of them hours? --large. Rests it on another bundle? --after ID. Look nothing up for a worker, it reads for itself.\n\
+Bigger work a worker does: agent task add \"SIZE ABOUT: THE USER'S WORDS\"..., as in \"small doors: The handles are too dark\". SIZE: small (minutes), medium (up to an hour), large (more). ABOUT: one or two words, the same ones for the same thing. The program bundles by that, so be right about the size. Each wish is ONE change that can be seen working by itself: is it several systems, write each as a wish. Rests it on another bundle? --after ID. Look nothing up for a worker, it reads for itself.\n\
 The user wants to see something on their screen: agent task open \"THEIR WORDS\" -- COMMAND";
 
 /// A helper's call goes back to its own bundle.
@@ -91,6 +91,7 @@ pub(super) fn screen(repo: &Repo) -> Result<()> {
     if book.is("paused") {
         caller.say(format!("PAUSED: \"{}\". Start nothing. On the user's word: agent task resume", book.str("paused")));
     }
+    crate::usage::refresh(caller);
     let open = open(repo, &book);
     if !open.at_work.is_empty() {
         caller.say(format!("AT WORK (ended without a word? agent task gone ID)\n{}", open.at_work.join("\n")));
@@ -106,7 +107,8 @@ pub(super) fn screen(repo: &Repo) -> Result<()> {
     } else {
         caller.say(open.todo(caller));
     }
-    caller.say(format!("\n{HOW}"));
+    let areas = bundle::areas(&book);
+    caller.say(format!("\n{HOW}{}", if areas.is_empty() { String::new() } else { format!("\nOpen wishes are about: {}", areas.join(", ")) }));
     Ok(())
 }
 
@@ -159,29 +161,24 @@ pub(super) fn add(repo: &Repo, words: &Words) -> Result<()> {
     let number = |id: &str| id.trim_start_matches('#').parse::<i64>().or_else(|_| stop(format!("'{id}' is no number of a bundle.")));
     let to = words.option("--to").map(number).transpose()?;
     let after = words.all("--after").iter().flat_map(|ids| ids.split([',', ' '])).filter(|id| !id.is_empty()).map(number).collect::<Result<Vec<i64>>>()?;
-    let large = words.has("--large");
     let (said, joined) = repo.change(|book| {
         book::lead(repo, book);
+        let wishes = bundle::read(book, &words.given)?;
         for before in &after {
             find(book, *before)?;
         }
-        let went = if let Some(id) = to {
-            let task = find(book, id)?;
-            if !joinable(repo, task) || !bundle::fits(task, &words.given, large) {
-                return stop(format!("Bundle {} takes no more: it is handed in, or full. Nothing was added. Leave --to out, and the program finds a place.", called(task)));
-            }
-            book::add_items(find_mut(book, id)?, &words.given);
-            vec![id; words.given.len()]
+        let (went, mut said) = if let Some(id) = to {
+            bundle::into(repo, book, id, &wishes)?;
+            (vec![id; wishes.len()], Vec::new())
         } else {
-            bundle::place(repo, book, &words.given, large, words.option("--new"), &after)?
+            bundle::place(repo, book, &wishes, words.option("--new"), &after)?
         };
-        let mut said = Vec::new();
         let mut joined = true;
-        for (wish, id) in words.given.iter().zip(went) {
+        for (wish, id) in wishes.iter().zip(went) {
             let task = find(book, id)?;
             let running = task.str("state") == "running";
             joined &= running;
-            said.push(format!("  {} -> bundle {}{}", short(wish, 60), called(task), if running { ", at work: its worker is told when it finishes its next item" } else { "" }));
+            said.push(format!("  {} -> bundle {}{}", short(wish.words(), 60), called(task), if running { ", at work: its worker is told when it finishes its next item" } else { "" }));
         }
         Ok((said, joined))
     })?;
@@ -209,7 +206,7 @@ pub(super) fn tell(repo: &Repo, words: &Words) -> Result<()> {
         let task = find_mut(book, id)?;
         let state = task.str("state").to_string();
         if matches!(&*state, "accepted" | "dropped") {
-            return stop(format!("Bundle {id} is {state}. Add what is wanted now: agent task add \"WORDS\" --new \"NAME\""));
+            return stop(format!("Bundle {id} is {state}. Add what is wanted now: agent task add \"SIZE ABOUT: WORDS\""));
         }
         task.list_mut("notes").push(json!({"text": words.at(1), "at": now(), "told": false}));
         task["passed"] = false.into();

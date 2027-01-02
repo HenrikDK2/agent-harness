@@ -8,7 +8,7 @@ from task_case import TaskCase
 
 class Flow(TaskCase):
     def test_a_bundle_goes_all_the_way(self):
-        said = self.task("add", "make a", "make b", "--new", "Shapes", who="lead")
+        said = self.task("add", "small x: make a", "small x: make b", "--new", "Shapes", who="lead")
         self.assertIn("Claude, model sonnet, effort medium", said)
         self.assertIn("agent task start 1", said)
         said = self.task("start", "1", who="w1")
@@ -49,35 +49,47 @@ class Flow(TaskCase):
         self.assertIn("fixed a", self.git("log", "-1", "--format=%s", "main"))
 
     def test_wishes_find_their_bundle(self):
-        """Small ones about the same thing share one, a large one is alone, and nobody has to say which."""
-        def where(*args, **more):
-            said = self.task("add", *args, who="lead", **more)
+        """By their size and what they are about, and anew with each that comes in, until a worker has begun."""
+        def add(*args):
+            said = self.task("add", *args, who="lead")
             return [int(line.split("-> bundle ")[1].split()[0]) for line in said.splitlines() if "-> bundle " in line]
-        long = "Replace the light buffer by a clustered one, port the sampling of tiles, keep the analytic area lights, and add an atlas for the shadows of all lamps, " * 2
+
+        def all_of(*states):
+            return {each["id"]: [item["words"] for item in each["items"]] for each in self.book()["tasks"] if each["state"] in states}
         for args, bundles in (
-            (["Hair of the characters clips"], [1]),
-            (["The character models need more hair", "Door handles are too dark"], [1, 1]),  # Little that is small shares one.
-            (["Darker door frames", "More doors"], [1, 1]),
-            (["Water is too slow"], [2]),  # Nothing in common, and there is enough in the first.
-            (["Modeling tool for characters"], [1]),
-            (["New sky", "New hair for all characters", "--large"], [3, 4]),
-            ([long, long], [5, 6]),
-            (["Waves on the water", "--after", "3", "--after", "4,5"], [7]),
-            (["Water, apart from the rest", "--new", "Mine"], [8]),
-            (["Foam", "--to", "2"], [2]),
-            (["x"] * 11 + ["--new", "Many"], [9] * 10 + [10]),
+            (["small door: a", "Small Hair: b"], [1, 1]),  # The little there is shares a worker.
+            (["small doors: c", "small character hair: d"], [1, 1]),
+            (["small doors: e"], [1]),  # Now there is enough of both, and hair goes on its own.
+            (["large doors: f", "large doors: g"], [3, 4]),
+            (["medium sky: h", "medium sky: i"], [5, 5]),
+            (["small doors: j", "--after", "3", "--after", "4,2"], [6]),
+            (["small doors: k", "--new", "Mine"], [7]),
+            (["small doors: l", "--to", "7"], [7]),
+            ([f"small x: {n}" for n in range(11)] + ["--new", "Many"], [8] * 10 + [9]),
         ):
-            self.assertEqual(where(*args), bundles, args)
-        self.assertIn("7 \"Waves on the water\" after 3", self.task(who="lead"))
-        for args, why in ((["a", "--to", "3"], "takes no more"), (["a", "--to", "1", "--after", "2"], "does not go with"), (["a", "--after", "99"], "no bundle 99"), (["a", "--after", "b"], "no number")):
+            self.assertEqual(add(*args), bundles, args)
+        self.assertEqual(all_of("waiting"), {1: ["a", "c", "e"], 2: ["b", "d"], 3: ["f"], 4: ["g"], 5: ["h", "i"], 6: ["j"], 7: ["k", "l"], 8: [str(n) for n in range(10)], 9: ["10"]})
+        said = self.task(who="lead")
+        self.assertIn('6 "j" after 2', said)
+        self.assertIn("Open wishes are about: character hair, door, doors, hair, sky, x", said)
+        for args, why in ((["a"], "Each wish begins with its size"), (["huge doors: a"], "Open now: character hair, door"), (["small: a"], "Nothing was added"), (["small doors: a", "b"], "Nothing was added"),
+                          (["small x: a", "--to", "3"], "takes no more"), (["small x: a", "--to", "1", "--after", "2"], "does not go with"), (["small x: a", "--after", "99"], "no bundle 99"), (["small x: a", "--after", "b"], "no number")):
             self.assertIn(why, self.task("add", *args, who="lead", code=1))
-        self.assertEqual(len(self.book()["tasks"]), 10)
-        # One that is at work takes more, until it is handed in.
+        self.assertEqual(len(self.book()["tasks"]), 9)
+        # One that is at work stays as it is, and takes more about the same until it is handed in.
         self.begin(2)
-        self.assertIn("There is nothing to start", self.task("add", "Water has no foam", who="lead"))
-        self.assertIn("3. Water has no foam", self.item(1, "a.txt", "new\n", key=2))
+        said = self.task("add", "small hair: m", who="lead")
+        self.assertIn("There is nothing to start", said)
+        self.assertIn("3. m", self.item(1, "a.txt", "new\n", key=2))
         self.item(2, "b.txt", "new\n", key=2)
         self.assertIn("Handed in", self.item(3, "b.txt", "newer\n", key=2))
+        # One about two things makes one of their bundles, and who waited for the one that is gone still waits.
+        for args, bundles in ((["small hair: n"], [1]), (["medium lake: o"], [10]), (["medium pond: p"], [11]), (["small x: q", "--after", "11"], [12]), (["small lake pond: r"], [10])):
+            self.assertEqual(add(*args), bundles, args)
+        self.assertEqual((all_of("waiting")[10], all_of("dropped")), (["o", "p", "r"], {11: []}))
+        self.assertIn('12 "q" after 10', self.task(who="lead"))
+        self.assertIn("in bundle 10 now", self.task("show", "11"))
+        self.assertIn("is dropped", self.task("start", "11", who="w9", code=1))
 
     def test_only_the_failed_item_is_done_again(self):
         self.begun("make a", "make b", "make c")
@@ -122,7 +134,7 @@ class Flow(TaskCase):
 
     def test_too_much_at_once_is_taken_apart_and_not_tried_harder(self):
         copy = self.begun("make a", "make b", "make c", "make d")
-        self.task("add", "make last", "--new", "Last", "--after", "1", who="lead")
+        self.task("add", "small x: make last", "--new", "Last", "--after", "1", who="lead")
         self.assertIn('LATER, by itself: 2 "Last" after 1', self.task(who="lead"))
         self.assertIn("starts when 1", self.task("start", "2", who="w9", code=1))
         self.assertIn("--order takes open items", self.task("stuck", "1", "why", "--order", "7", cwd=copy, who="w1", code=1))
@@ -165,7 +177,7 @@ class Flow(TaskCase):
         self.assertIn('This is the rest of "make b"', self.task("start", "4", who="w4"))
         # Finished work that fails the check stays with the worker, who knows it.
         self.begin(3, "w3")
-        self.task("add", "make e", "--to", "3", who="lead")
+        self.task("add", "small x: make e", "--to", "3", who="lead")
         self.item(1, "a.txt", "bug\n", who="w3", key=3)
         self.assertIn("Mend it", self.task("stuck", "3", "no", cwd=self.copy(3), who="w3", code=1))
         self.assertIn("Handed in", self.item(1, "a.txt", "good\n", who="w3", key=3))
@@ -175,7 +187,7 @@ class Flow(TaskCase):
             self.write(name, text)
         self.git("add", "-A")
         self.git("commit", "-qm", "rules")
-        self.task("add", "make a", "--new", "Shapes", who="lead")
+        self.task("add", "small x: make a", "--new", "Shapes", who="lead")
         said = self.task("start", "1", who="w1")
         for words in ("clean and equal to main", "engine/AGENTS.md, for work in its folder", "Layers first", "No Rust"):
             self.assertIn(words, said)
@@ -285,7 +297,7 @@ class Flow(TaskCase):
 
     def test_places_pause_and_drop(self):
         for number in range(3):
-            self.task("add", f"make {number}", "--new", f"B{number}", who="lead")
+            self.task("add", f"small x: make {number}", "--new", f"B{number}", who="lead")
         said = self.task(who="lead")
         self.assertIn('WAITS for a free place: 3 "B2"', said)
         self.task("start", "1", who="w1")
@@ -309,7 +321,7 @@ class Flow(TaskCase):
         self.assertIn("1 unfinished wishes", said)
         self.assertIn("old wish", (self.repo / ".git/agent/tasks-before-reset.json").read_text())
         self.assertNotIn("unfinished wishes", self.task(who="lead"))
-        self.task("add", "x", "--new", "X", who="lead")
+        self.task("add", "small x: x", "--new", "X", who="lead")
         self.assertEqual(self.book()["tasks"][0]["id"], 41)
         # And a project that does not use it at all.
         other = self.home / "other"

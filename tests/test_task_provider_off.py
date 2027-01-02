@@ -27,16 +27,13 @@ class Off(TaskCase):
 
     def test_it_counts_as_run_out_until_switched_on_again(self):
         for left in (43, 20):
-            self.weeks(google=(23, left * 3600))
-            self.assertIn("Use Google.", self.usage()) if left == 20 else None
-            self.assertEqual(self.usage("off", "google"), "Google is off for every project on this computer until `agent usage on Google`. Nothing new starts on it.")
+            self.weeks(google=(None, 0), Codex=(23, left * 3600))
+            self.assertEqual(self.usage("off", "codex"), "Codex is off for every project on this computer until `agent usage on Codex`. Nothing new starts on it.")
             said = self.usage()
             self.assertIn("Use Claude.", said)
-            self.assertIn("Google off, by the user, 0m ago", said)
-            self.assertEqual(self.usage("on", "Google"), "Google is on again.")
+            self.assertIn("Codex off, by the user, 0m ago", said)
+            self.assertEqual(self.usage("on", "Codex"), "Codex is on again.")
             self.assertNotIn("off", self.usage())
-
-    def test_names_and_all_three(self):
         self.weeks()
         self.assertEqual(self.usage("off", "Gemini", code=1), "agent task: There is no Gemini. The providers: Claude, Codex, Google.")
         self.usage("off", "Google")
@@ -44,28 +41,71 @@ class Off(TaskCase):
         self.assertIn("Claude stays on", self.usage("off", "Claude", code=1))
         self.assertIn("usage [off NAME | on NAME]", self.usage("of", "Google", code=1))
 
-    def test_a_refresh_neither_asks_nor_forgets(self):
-        (self.home / ".gemini/antigravity-cli").mkdir(parents=True)
-        tools = self.home / "tools"
-        self.write("agy", f"#!/bin/sh\ntouch {self.home}/asked\n", tools)
-        (tools / "agy").chmod(0o755)
-        self.env["PATH"] = f"{tools}:{self.env['PATH']}"
+    def agy(self, own, lent):
+        """Antigravity as it answers, with what is left of both its limits: (week, five hours) each, as parts of one."""
+        bucket = lambda window, left: {"window": window, "remaining_fraction": left, "reset_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3 * DAY))}
+        groups = [{"name": name, "buckets": [bucket("weekly", week), bucket("5h", hours)]} for name, (week, hours) in (("Gemini Models", own), ("Claude and GPT models", lent))]
+        self.write("agy", f"#!/bin/sh\necho asked >> {self.home}/asked\necho '{json.dumps({'command': {'data': {'groups': groups}}})}'\n", self.home / "tools")
+        (self.home / "tools/agy").chmod(0o755)
+        (self.home / ".gemini/antigravity-cli").mkdir(parents=True, exist_ok=True)
+        if not self.env["PATH"].startswith(str(self.home)):
+            self.env["PATH"] = f"{self.home / 'tools'}:{self.env['PATH']}"
+        self.older(asked=0)
+
+    def older(self, **how):
         file = self.home / ".local/state/agent-harness/usage.json"
-        self.usage("off", "Google")  # No numbers for it at all.
-        self.assertIn("Google off, by the user", self.usage())
-        self.assertFalse((self.home / "asked").exists())
-        kept = json.loads(file.read_text())
-        kept["Google"].update(asked=0, at=0, week=23)
-        file.write_text(json.dumps(kept))
-        self.assertIn("Google off, by the user", self.usage())
-        self.assertIn("off", json.loads(file.read_text())["Google"])
-        self.assertFalse((self.home / "asked").exists())
-        self.usage("on", "Google")
-        self.usage()
+        known = json.loads(file.read_text())
+        for name in ("Google", "Antigravity"):
+            known.setdefault(name, {}).update(how)
+        file.write_text(json.dumps(known))
+
+    def test_what_antigravity_lends_goes_first_until_it_is_used_up(self):
+        self.weeks()
+        self.write(".t3/caches/antigravity.json", json.dumps({"models": [{"slug": slug} for slug in ("gemini-4-neon", "gemini-helium", "claude-opus-5-5", "claude-sonnet-5-5")]}), self.home)
+        self.new("Change a")
+        first = "Antigravity, model claude-sonnet-5-5, effort medium"
+        # However little is left, and however much another has that ends sooner. Then, without anybody's word, no more.
+        for lent, says in (((1, 1), first), ((0.01, 0.01), first), ((0.5, 0), ": Claude, model"), ((0, 1), ": Claude, model"), ((1, 1), first)):
+            self.agy((0, 0), lent)
+            self.assertIn(says, self.task(who="lead"), lent)
+        self.assertIn("Use what Antigravity has of other makers' models, before all else. Left of the week: ", self.usage())
+        # Its work is looked at by another maker. Where none has room, by a lent one.
+        self.env["ANTIGRAVITY_CONVERSATION_ID"] = "w"  # It tells no command which model runs it.
+        self.begin()
+        self.assertIn("Handed in", self.item(1, "a.txt", "x\n"))
+        del self.env["ANTIGRAVITY_CONVERSATION_ID"]
+        self.assertEqual(self.one()["tries"][0]["model"], "claude-sonnet-5-5")
+        self.assertIn("Antigravity, model claude-opus-5-5, effort medium", self.task(who="lead"))
+        self.task("fail", "1", "1", "no", who="r1")
+        self.assertIn("model claude-sonnet-5-5, effort high", self.task(who="lead"))
+
+    def test_antigravity_is_never_off_for_good(self):
+        self.weeks()
+        self.agy((0.5, 0.5), (0.4, 0))
+        said = self.usage("off", "antigravity")
+        self.assertIn("never switched off for good. It is left alone for 1h, and then used again by itself. It says: ", said)
+        self.assertIn("other makers 40%, 0% of its 5 hours", said)
+        self.assertIn("Google did not work, and is tried again in", self.usage())
+        self.assertNotIn("Use Google", self.usage())
+        (self.home / "asked").unlink()
+        self.older(off=time.time() - 3601, asked=0)  # An hour later, or switched off by an earlier harness.
+        self.assertIn("Google 50%", self.usage())
         self.assertTrue((self.home / "asked").exists())
+        # It is out anyway: nothing has to be switched, its limit brings it back.
+        self.agy((0, 0), (0, 0))
+        self.assertIn("used again by itself once its limit resets", self.usage("off", "Google"))
+        self.agy((0.9, 0.9), (0, 0))
+        self.assertIn("Google 90%", self.usage())
+        # A worker that ends at once although something is left: a pause, without anybody's word.
+        self.new("Change a")
+        self.env["ANTIGRAVITY_CONVERSATION_ID"] = "w"
+        self.begin()
+        del self.env["ANTIGRAVITY_CONVERSATION_ID"]
+        self.assertNotIn(": Google, model", self.task("gone", "1", who="lead"))
+        self.assertIn("Google did not work", self.usage())
 
     def test_neither_work_nor_a_review_goes_to_it(self):
-        self.weeks(google=(50, 20 * 3600))
+        self.weeks(google=(50, 20 * 3600), Codex=(None, 0))
         self.new("Change a")
         self.assertIn(": Google, model", self.task(who="lead"))
         self.usage("off", "Google", who="lead")

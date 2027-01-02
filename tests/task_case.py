@@ -88,6 +88,7 @@ class TaskCase(unittest.TestCase):
         """What each provider has left of its week, as if just asked."""
         now = time.time()
         said = {name: {"asked": now, "at": now, "week": week, "hours": None} for name, week in weeks.items()}
+        said.setdefault("Google", {"asked": now})  # Or the real one here would be asked.
         self.write(".local/state/agent-harness/usage.json", json.dumps(said), self.home)
 
     def main(self, name):
@@ -111,7 +112,7 @@ class TaskCase(unittest.TestCase):
     def new(self, *wishes):
         """Each wish in a bundle of its own."""
         for wish in wishes:
-            self.task("add", wish, "--new", wish, who="lead")
+            self.task("add", f"small x: {wish}", "--new", wish, who="lead")
 
     def begin(self, key=1, who="w1"):
         self.task("start", str(key), who=who)
@@ -119,7 +120,7 @@ class TaskCase(unittest.TestCase):
 
     def begun(self, *wishes, who="w1"):
         """One bundle of all these, with its worker."""
-        self.task("add", *wishes, "--new", "Shapes", who="lead")
+        self.task("add", *(f"small x: {wish}" for wish in wishes), "--new", "Shapes", who="lead")
         return self.begin(1, who)
 
     def item(self, number, name, text, who="w1", code=0, key=1):

@@ -197,6 +197,7 @@ class Models(unittest.TestCase):
         self.passes(self.guard(T3 + "delegate_task", task("review", "codex", ASTRA), [user("x")]))
         now = self.swapped(self.guard(T3 + "delegate_task", task("review", "claudeAgent", OPUS), [user("x")]))
         self.assertEqual(now["target"], {"providerInstanceId": "claudeAgent", "model": SONNET, "options": {"effort": "medium"}})
+        self.passes(self.guard(T3 + "delegate_task", task("review", "antigravity", OPUS), [user("x")]))  # A lent one is another app's too.
         now = self.swapped(self.guard(T3 + "delegate_task", task("implementation", "codex", ASTRA), [user("x")]))
         self.assertEqual(now["target"], {"providerInstanceId": "codex", "model": SOL, "options": {"reasoningEffort": "medium"}})
 

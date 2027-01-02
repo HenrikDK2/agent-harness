@@ -194,7 +194,7 @@ class Ways(TaskCase):
         (self.home / "x2.jsonl").write_text("{}\n")
         self.task(who="boss")
         self.assertEqual(begins("new"), "")  # Nothing is open.
-        self.task("add", "Draw a circle that is round", "--new", "Shapes", who="boss")
+        self.task("add", "small x: Draw a circle that is round", "--new", "Shapes", who="boss")
         before, said = self.book(), begins("new")
         self.assertEqual(self.book(), before)  # Who only hears of it does not lead yet.
         self.assertIn("Only if the user wants", said)

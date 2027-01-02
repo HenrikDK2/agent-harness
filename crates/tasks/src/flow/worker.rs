@@ -1,5 +1,6 @@
 //! A worker takes a bundle, finishes its items one by one, and hands all of it in.
 
+use agent_base::provider::{Provider, LENDER};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,7 @@ use super::{check, ladder, Words};
 use crate::copies::{conflicts, copy_live, disk, git_ok, marked, no_link_on_the_way, prepare, save_leftovers, tidy};
 use crate::landing::secret;
 use crate::repo::{event, git, git_file, me, names, now, path as named, quote, short, text, Fields, Repo};
-use crate::{stop, who as models, Error, Result};
+use crate::{stop, usage, who as models, Error, Result};
 
 /// So many checks may fail in one try before a stronger worker goes on.
 const CHECKS: i64 = 3;
@@ -21,8 +22,12 @@ pub(super) fn start(repo: &Repo, words: &Words) -> Result<()> {
 
 pub(super) fn take(repo: &Repo, id: i64) -> Result<()> {
     let caller = repo.caller;
-    let (model, effort) = models::ran_on(caller);
+    let (mut model, mut effort) = models::ran_on(caller);
     let app = models::mine(caller).name();
+    // Antigravity tells no command which model runs it. Then it is the one that the lead was told to start.
+    if model.is_empty() && app == LENDER.name() {
+        (model, effort) = ladder::worker(caller, find(&repo.read()?, id)?).told();
+    }
     let (task, fresh) = repo.change(|book| {
         let me = me(caller, book);
         let (paused, free) = (book.str("paused").to_string(), places(repo, book));
@@ -374,6 +379,9 @@ fn hand_in(repo: &Repo, id: i64, path: &Path) -> Result<()> {
     }
     // What passed once, or nobody can look at, goes straight on.
     let alone = task.is("quick") || task.is("passed");
+    if !alone {
+        usage::refresh(caller);
+    }
     let reviewer = if alone { None } else { ladder::reviewer(caller, &task) };
     if reviewer.is_none() {
         let landed = land::finish(repo, id, path)?;
@@ -535,6 +543,9 @@ pub(super) fn ask(repo: &Repo, words: &Words) -> Result<()> {
     Ok(())
 }
 
+/// Seconds. Who ends sooner, without a word, met a limit or an app that does not work.
+const AT_ONCE: f64 = 300.0;
+
 /// A worker whose app or limit ended it did not fail.
 pub(super) fn gone(repo: &Repo, words: &Words) -> Result<()> {
     let id = words.id()?;
@@ -542,6 +553,11 @@ pub(super) fn gone(repo: &Repo, words: &Words) -> Result<()> {
         return Err(Error::Stop("Only the lead says so. Do you give up? agent task stuck".into()));
     }
     crate::checks::stop_running(repo, id);
+    if let Some(last) = find(&repo.read()?, id)?.list("tries").last() {
+        if last.str("app") == LENDER.name() && now() - last.num("at") < AT_ONCE {
+            usage::failed(repo.caller, Provider::of_model(last.str("model")).is_some_and(|maker| maker != LENDER));
+        }
+    }
     repo.change(|book| {
         let task = find_mut(book, id)?;
         match task.str("state") {

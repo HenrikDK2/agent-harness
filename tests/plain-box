@@ -54,7 +54,7 @@ is 2 "agent read" guard "cat a.txt"
 is 2 "forced push" guard "git push -f"
 is 0 "" guard "git status"
 is 0 "" agent task init
-is 0 "agent task start 1" agent task add "A word in a.txt" --new Words
+is 0 "agent task start 1" agent task add "small words: A word in a.txt" --new Words
 is 0 "A word in a.txt" agent task show
 is 2 "forced push" guard "git push -f"
 is 0 "" agent harness check .

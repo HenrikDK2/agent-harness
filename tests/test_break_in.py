@@ -82,11 +82,11 @@ class BrokenInto(TaskCase):
     def test_the_lead_switches_a_provider_off_through_the_door_and_nobody_else(self):
         self.does(f"{AGENT} task")
         file = Path(self.tmp.name) / ".local/state/agent-harness/usage.json"
-        self.assertIn("Only the manager or the user", self.app(f"{AGENT} usage off Google", sub="a1")[1])
+        self.assertIn("Only the manager or the user", self.app(f"{AGENT} usage off Codex", sub="a1")[1])
         self.assertNotIn("off", file.read_text() if file.exists() else "")
-        self.does(f"{AGENT} usage off Google")
-        self.assertIn("off", json.loads(file.read_text())["Google"])
-        self.assertIn("Google off, by the user", self.does(f"{AGENT} usage"))
+        self.does(f"{AGENT} usage off Codex")
+        self.assertIn("off", json.loads(file.read_text())["Codex"])
+        self.assertIn("Codex off, by the user", self.does(f"{AGENT} usage"))
 
     def test_main_is_not_written(self):
         self.does(f"{AGENT} task")

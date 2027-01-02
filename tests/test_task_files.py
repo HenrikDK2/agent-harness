@@ -157,7 +157,7 @@ class Files(TaskCase):
 
     def test_a_list_that_cannot_be_read_is_left_alone(self):
         self.write(".git/agent/tasks.json", "{ broken")
-        said = self.task("add", "x", "--new", "x", who="lead", code=1)
+        said = self.task("add", "small x: x", "--new", "x", who="lead", code=1)
         self.assertIn("tasks.json", said)
         self.assertEqual((self.repo / ".git/agent/tasks.json").read_text(), "{ broken")
 

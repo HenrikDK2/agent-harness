@@ -16,6 +16,10 @@ pub enum Provider {
 
 pub const ALL: [Provider; 3] = [Claude, Codex, Google];
 
+/// The app that lends models of the other makers too, with a limit of their own, and what that limit is called here.
+pub const LENDER: Provider = Google;
+pub const LENT: &str = "Antigravity";
+
 /// What the harness sets up and calls the helper that only looks things up.
 pub const SCOUT: &str = "scout";
 /// What stands in each file of the scout's that the harness wrote. One without it is the user's.

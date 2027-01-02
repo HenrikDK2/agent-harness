@@ -17,6 +17,8 @@ Then tell any agent:
 
 Small things it does itself, in a copy of the code. Bigger ones the program bundles: small wishes about the same thing together, up to about ten, and a large one alone. One worker does a bundle, the project's check runs, and another provider looks at it once. What is broken goes back, up to three tries with a stronger worker each time. Then it asks you. If a worker gives up, what it finished still goes on to main, and the rest is taken apart.
 
+What Antigravity has of Claude's and ChatGPT's models is used before all else, as long as anything of it is left. A review still goes to another maker's model where one has room.
+
 In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, "Claude worker", which gives workers fewer tools and so starts them with fewer tokens. It is added once: switch it off or delete it there, and it stays that way.
 
 ## In a cloud session
@@ -45,7 +47,7 @@ The task list stays in `.git/agent/`, unfinished work on the `agent-work/` branc
 ```sh
 agent harness doctor   # is everything set up and working?
 agent usage            # how much each AI provider has left, and which one works next
-agent usage off Google # an app does not work, or is not to be used: leave it out until `on`
+agent usage off Codex  # an app does not work, or is not to be used: leave it out until `on`. Antigravity only rests for an hour
 ```
 
 ## Where things are

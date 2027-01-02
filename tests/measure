@@ -258,7 +258,7 @@ def proofs(bench, listed, rounds):
     commit(repo, bench.env)
     put_list(repo, listed)
     first = json.loads(listed.read_text())["next"]
-    bench.run([bench.agent, "task", "add", *(f"Wait, number {n}" for n in range(MANY)), "--as", "small"], repo)
+    bench.run([bench.agent, "task", "add", *(f"small x: Wait, number {n}" for n in range(MANY))], repo)
     for key in range(first, first + MANY):
         bench.run([bench.agent, "task", "start", str(key)], repo)
         bench.run([bench.agent, "task", "proof", str(key), "true"], repo)

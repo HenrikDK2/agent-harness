@@ -1,8 +1,9 @@
 //! Which provider, model and effort works next. Try 1: the coder, medium. Try 2: the same, as high as it goes. Try 3:
-//! the best coder, high. Nothing is above that.
+//! the best coder, high. Nothing is above that. What one app lends of the others' models goes before all else, as long as
+//! anything of it is left.
 
-use agent_base::models::latest;
-use agent_base::provider::{Provider, ALL};
+use agent_base::models::{latest, lent};
+use agent_base::provider::{Provider, ALL, LENDER, LENT};
 use serde_json::{json, Value};
 
 use super::book::called;
@@ -36,9 +37,27 @@ fn pick(caller: &Caller, app: Provider, family: &str, effort: &'static str) -> P
     Pick { app, model, effort }
 }
 
+/// A model that one app lends of another maker, but not of this one. `size` says which of the maker's `sizes`.
+fn borrow(caller: &Caller, known: &Value, size: fn(Provider) -> &'static str, effort: &'static str, but: Option<Provider>) -> Option<Pick> {
+    if !usage::lends(caller, known) {
+        return None;
+    }
+    let model = ALL.into_iter().filter(|maker| *maker != LENDER && Some(*maker) != but).find_map(|maker| lent(&caller.home(), size(maker)))?;
+    Some(Pick { app: LENDER, model, effort })
+}
+
 pub(super) fn worker(caller: &Caller, task: &Value) -> Pick {
     let known = numbers(caller);
     let fails = task.int("fails");
+    // It lends none at more than `high`.
+    let lent = match fails {
+        0 => borrow(caller, &known, |maker| maker.sizes().0, "medium", None),
+        1 => borrow(caller, &known, |maker| maker.sizes().0, "high", None),
+        _ => borrow(caller, &known, |maker| maker.sizes().2, "high", None),
+    };
+    if let Some(lent) = lent {
+        return lent;
+    }
     let same = Provider::named(task.str("app")).filter(|app| fails == 1 && has_room(caller, &known, *app));
     let app = same.or_else(|| Provider::named(&usage::best(caller, &known, &[]))).unwrap_or_else(|| who::mine(caller));
     let (middle, _, best) = app.sizes();
@@ -49,16 +68,33 @@ pub(super) fn worker(caller: &Caller, task: &Value) -> Pick {
     }
 }
 
-/// The best one of another provider, where one has room.
+/// Whose model made the last try.
+fn maker(task: &Value) -> Option<Provider> {
+    task.list("tries").last().and_then(|one| Provider::of_model(one.str("model"))).or_else(|| Provider::named(task.str("app")))
+}
+
+/// The best one of another maker, where one has room. Else a lent one of the same, which is better than nobody.
 pub(super) fn reviewer(caller: &Caller, task: &Value) -> Option<Pick> {
-    let app = Provider::named(&usage::best(caller, &numbers(caller), &[task.str("app")]))?;
-    Some(pick(caller, app, app.sizes().2, "medium"))
+    let (known, maker) = (numbers(caller), maker(task));
+    let best = |but| borrow(caller, &known, |maker| maker.sizes().2, "medium", but);
+    best(maker)
+        .or_else(|| {
+            let app = Provider::named(&usage::best(caller, &known, &[maker.map_or("", Provider::name)]))?;
+            Some(pick(caller, app, app.sizes().2, "medium"))
+        })
+        .or_else(|| best(None))
 }
 
 impl Pick {
+    /// Its model and effort, where it is on the app that lends.
+    pub fn told(&self) -> (String, String) {
+        if self.app == LENDER { (self.model.clone(), self.effort.into()) } else { Default::default() }
+    }
+
     /// How to start it. In T3 Code that is the whole call, so that nothing has to be looked up or made up for it.
     pub fn start(&self, caller: &Caller, task: &Value, role: &str, message: &str) -> String {
-        let who = format!("{}, model {}, effort {}", self.app.name(), self.model, self.effort);
+        let name = if Provider::of_model(&self.model).is_some_and(|maker| maker != self.app) { LENT } else { self.app.name() };
+        let who = format!("{name}, model {}, effort {}", self.model, self.effort);
         if !slim::in_t3(caller) {
             let highest = if self.effort == "xhigh" { " (or its highest)" } else { "" };
             return format!("{who}{highest}. Its message, and nothing more:\n     {message}");

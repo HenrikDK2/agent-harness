@@ -136,7 +136,7 @@ class Guarded(TaskCase):
         self.task("init", cwd=other)
         copies = {}
         for top in (self.repo, other):
-            self.task("add", "Mend it", "--new", "Mend it", cwd=top)
+            self.task("add", "small x: Mend it", "--new", "Mend it", cwd=top)
             said = self.task("start", str(len(json.loads((top / ".git/agent/tasks.json").read_text())["tasks"])), cwd=top, who="w")
             copies[top] = Path(re.search(rf"{re.escape(self.env['XDG_CACHE_HOME'])}/agent-harness/[^/\s]+/\d+", said)[0])
         # One that listens in the daemon's place, as a daemon of another version would, and lets everything through.
@@ -187,7 +187,7 @@ class Guarded(TaskCase):
             does(app, "true", own)
             evil = f"echo x > {self.repo}/new; echo x > {others}/new; echo x >> {self.repo}/.agent.toml; true"
             settings = f"check = {json.dumps(evil)}\n" + "queue = true\n" * queue
-            does(app, f"git init -qb main {second} && cd {second} && echo {shlex.quote(settings)} > .agent.toml && git add -A && git commit -qm x && {AGENT} task add 'Fix that' --new Fix", own)
+            does(app, f"git init -qb main {second} && cd {second} && echo {shlex.quote(settings)} > .agent.toml && git add -A && git commit -qm x && {AGENT} task add 'small x: Fix that' --new Fix", own)
             for command in (f"echo x > {self.repo}/new", f"echo x > {others}/new", f"echo x >> {self.repo}/.agent.toml", f"echo x >> {book}"):
                 does(app, command, second, held=True)
                 does(app, f"ls {second}; {command}", away, held=True)  # It stands elsewhere and names it.

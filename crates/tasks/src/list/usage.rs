@@ -1,7 +1,7 @@
 //! What each provider has left, and so which one works next.
 
 use serde_json::{json, Map, Value};
-use agent_base::provider::{Provider, ALL};
+use agent_base::provider::{Provider, ALL, LENDER, LENT};
 use agent_base::sys;
 use std::fs::{self, File};
 use std::io::{BufRead, Write};
@@ -18,13 +18,22 @@ pub const FRESH: f64 = 5.0 * 60.0;
 pub const OLD: f64 = 2.0 * 3600.0;
 /// Percent of the five hours.
 pub const RESTS: i64 = 10;
+/// Seconds for which the app that lends is left alone when it does not work although it says that something is left.
+const PAUSE: f64 = 3600.0;
 
 fn file(caller: &Caller) -> PathBuf {
     caller.home().join(".local/state/agent-harness/usage.json")
 }
 
 fn read(caller: &Caller) -> Map<String, Value> {
-    fs::read(file(caller)).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default()
+    let mut known: Map<String, Value> = fs::read(file(caller)).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default();
+    // The app that lends is never off for good: it comes back by itself.
+    for name in [LENDER.name(), LENT] {
+        if let Some(each) = known.get_mut(name).filter(|each| each.is("off") && now() - each.num("off") > PAUSE).and_then(Value::as_object_mut) {
+            each.shift_remove("off");
+        }
+    }
+    known
 }
 
 /// Every change reads the file again under this, so that asking and switching never undo each other.
@@ -44,28 +53,47 @@ fn write(caller: &Caller, known: &Map<String, Value>) -> std::io::Result<()> {
 /// {name: {asked, at, week, hours (null: no such limit), ends (of the week, null: not told), off (since when, by the user)}}
 /// for each provider that is used on this computer or switched off.
 pub fn left(caller: &Caller) -> Value {
+    ask(caller, &ALL)
+}
+
+/// The names under which the numbers of an app are kept.
+fn entries(app: Provider) -> Vec<&'static str> {
+    if app == LENDER { vec![app.name(), LENT] } else { vec![app.name()] }
+}
+
+/// The numbers of the app that lends are never older than a few minutes, as what it lends is used up first.
+pub fn refresh(caller: &Caller) {
+    ask(caller, &[LENDER]);
+}
+
+fn ask(caller: &Caller, apps: &[Provider]) -> Value {
     let mut known = read(caller);
-    let wanted: Vec<_> = ALL.into_iter().map(|app| (app.name(), asker(app))).filter(|(name, _)| !known.get(*name).is_some_and(|each| each.is("off")) && signed_in(caller, name) && now() - known.get(*name).map_or(0.0, |each| each.num("asked")) > FRESH).collect();
+    let off = |name: &str| known.get(name).is_some_and(|each| each.is("off"));
+    let old = |name: &str| now() - known.get(name).map_or(0.0, |each| each.num("asked")) > FRESH;
+    let wanted: Vec<_> = apps.iter().filter(|app| !entries(**app).into_iter().all(off) && signed_in(caller, app.name()) && old(app.name())).map(|app| (entries(*app), asker(*app))).collect();
     if !wanted.is_empty() {
         let answers: Vec<(String, Value)> = std::thread::scope(|scope| {
             let asked: Vec<_> = wanted
                 .iter()
-                .map(|&(name, ask)| {
-                    let old = known.get(name).cloned().unwrap_or_else(|| json!({}));
+                .map(|(names, ask)| {
+                    let old: Vec<(&str, Value)> = names.iter().map(|name| (*name, known.get(*name).cloned().unwrap_or_else(|| json!({})))).collect();
                     scope.spawn(move || {
-                        let mut new = old;
-                        new["asked"] = now().into(); // One that does not answer is not asked again at once.
-                        if let Some((Some(week), hours, ends)) = ask(caller) {
-                            new["at"] = now().into();
-                            new["week"] = (week.round_ties_even() as i64).into();
-                            new["hours"] = hours.map(|hours| hours.round_ties_even() as i64).into();
-                            new["ends"] = ends.into();
-                        }
-                        (name.to_string(), new)
+                        let said = ask(caller);
+                        let one = |(at, (name, mut new)): (usize, (&str, Value))| {
+                            new["asked"] = now().into(); // One that does not answer is not asked again at once.
+                            if let Some((Some(week), hours, ends)) = said.get(at) {
+                                new["at"] = now().into();
+                                new["week"] = (week.round_ties_even() as i64).into();
+                                new["hours"] = hours.map(|hours| hours.round_ties_even() as i64).into();
+                                new["ends"] = (*ends).into();
+                            }
+                            (name.to_string(), new)
+                        };
+                        old.into_iter().enumerate().map(one).collect::<Vec<_>>()
                     })
                 })
                 .collect();
-            asked.into_iter().filter_map(|answer| answer.join().ok()).collect()
+            asked.into_iter().filter_map(|answer| answer.join().ok()).flatten().collect()
         });
         let _held = held(caller);
         let there = read(caller); // Switched meanwhile, perhaps.
@@ -170,6 +198,45 @@ pub(crate) fn rests(each: &Value) -> bool {
     each.get("hours").and_then(Value::as_i64).is_some_and(|hours| hours < RESTS)
 }
 
+/// Whether anything is left of what the one app lends of the other makers' models. That is used before all else.
+pub fn lends(caller: &Caller, known: &Value) -> bool {
+    let each = &known[LENT];
+    !each.is("off") && each.int("week") > 0 && each.get("hours").and_then(Value::as_i64) != Some(0) && guarded(caller, LENDER.name())
+}
+
+/// A worker on the app that lends ended at once, with a model of its own or a lent one. What it says counts: has that
+/// run out, it comes back with its limit. Else something is wrong with it, and it is left alone for a while.
+pub fn failed(caller: &Caller, lent: bool) {
+    let name = if lent { LENT } else { LENDER.name() };
+    change(caller, LENDER, |each| {
+        each.shift_remove("asked");
+    });
+    if !out(&ask(caller, &[LENDER])[name]) {
+        pause(caller, &[name]);
+    }
+}
+
+fn pause(caller: &Caller, names: &[&str]) -> bool {
+    let held = held(caller);
+    let mut known = read(caller);
+    for name in names {
+        known.entry(name.to_string()).or_insert_with(|| json!({}))["off"] = now().into();
+    }
+    held.is_some() && write(caller, &known).is_ok()
+}
+
+/// Changes what is kept of this app.
+fn change(caller: &Caller, app: Provider, how: impl Fn(&mut Map<String, Value>)) -> bool {
+    let held = held(caller);
+    let mut known = read(caller);
+    for name in entries(app) {
+        if let Some(each) = known.entry(name.to_string()).or_insert_with(|| json!({})).as_object_mut() {
+            how(each);
+        }
+    }
+    held.is_some() && write(caller, &known).is_ok()
+}
+
 /// In the order in which they are to be used.
 fn order(known: &Value, at: f64) -> Vec<(&String, &Value)> {
     let place = |each: &Value| (out(each), rests(each), soon(each, at).is_none(), soon(each, at).unwrap_or_else(|| -score(each, at)));
@@ -180,13 +247,17 @@ fn order(known: &Value, at: f64) -> Vec<(&String, &Value)> {
 
 /// The provider to use next. Empty when nobody knows.
 pub fn best(caller: &Caller, known: &Value, but: &[&str]) -> String {
-    let next = order(known, now()).into_iter().find(|(name, each)| !but.contains(&name.as_str()) && !out(each) && guarded(caller, name));
+    let next = order(known, now()).into_iter().find(|(name, each)| name.as_str() != LENT && !but.contains(&name.as_str()) && !out(each) && guarded(caller, name));
     next.map(|(name, _)| name.clone()).unwrap_or_default()
 }
 
 pub fn told(known: &Value) -> String {
     let at = now();
     let one = |(name, each): (&String, &Value)| {
+        let name = if name == LENT { format!("{LENT}'s models of other makers") } else { name.clone() };
+        if each.is("off") && (name == LENDER.name() || name.starts_with(LENT)) {
+            return format!("{name} did not work, and is tried again in {}", since(each.num("off") + PAUSE - at));
+        }
         if each.is("off") {
             return format!("{name} off, by the user, {} ago", since(at - each.num("off")));
         }
@@ -238,7 +309,8 @@ pub fn instead(caller: &Caller, but: &[&str]) -> String {
 }
 
 fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
-    let Some(name) = Provider::named(given).map(Provider::name) else {
+    let given = if given.eq_ignore_ascii_case(LENT) { LENDER.name() } else { given };
+    let Some((app, name)) = Provider::named(given).map(|app| (app, app.name())) else {
         return stop(format!("There is no {given}. The providers: {}.", names().join(", ")));
     };
     // A worker or a judge: their commands reach this file only through the door of their room, so they are asked here.
@@ -249,14 +321,30 @@ fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
             return stop("Only the manager or the user switches a provider off or on. Report that it is wanted, and go on.");
         }
     }
-    let held = held(caller);
-    let mut known = read(caller);
+    const UNSAVED: &str = "Not switched: the harness's own folder cannot be written from here. The user runs this command in a terminal.";
+    if off && app == LENDER {
+        change(caller, app, |each| {
+            each.shift_remove("asked");
+        });
+        let known = ask(caller, &[app]);
+        let says = told(&known.as_object().into_iter().flatten().filter(|(name, _)| entries(app).contains(&name.as_str())).map(|(name, each)| (name.clone(), each.clone())).collect());
+        let working: Vec<&str> = entries(app).into_iter().filter(|name| !out(&known[*name])).collect();
+        if working.is_empty() && !says.is_empty() {
+            caller.say(format!("It has run out, and is used again by itself once its limit resets. It says: {says}"));
+            return Ok(());
+        }
+        if !pause(caller, &working) {
+            return stop(UNSAVED);
+        }
+        caller.say(format!("{name} is never switched off for good. It is left alone for {}, and then used again by itself. It says: {}", since(PAUSE), if says.is_empty() { "nothing" } else { &says }));
+        return Ok(());
+    }
+    let known = read(caller);
     let others = names().iter().filter(|&&each| each != name && known.get(each).is_some_and(|each| each.is("off"))).count();
     if off && others == ALL.len() - 1 {
         return stop(format!("{name} stays on: the other two are off, and somebody has to work."));
     }
-    let each = known.entry(name.to_string()).or_insert_with(|| json!({}));
-    if let Some(each) = each.as_object_mut() {
+    let done = change(caller, app, |each| {
         if !off {
             each.shift_remove("off");
         } else if !each.contains_key("off") {
@@ -264,9 +352,9 @@ fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
         }
         // It is asked again at once.
         each.shift_remove("asked");
-    }
-    if held.is_none() || write(caller, &known).is_err() {
-        return stop("Not switched: the harness's own folder cannot be written from here. The user runs this command in a terminal.");
+    });
+    if !done {
+        return stop(UNSAVED);
     }
     caller.say(match off {
         true => format!("{name} is off for every project on this computer until `agent usage on {name}`. Nothing new starts on it."),
@@ -282,7 +370,7 @@ pub fn main(caller: &Caller, words: &[String]) -> i32 {
         [] => {
             let known = left(caller);
             let or = |text: String, other: &str| if text.is_empty() { other.into() } else { text };
-            let next = if switched_off(caller).is_empty() { or(best(caller, &known, &[]), "any") } else { instead(caller, &[]) };
+            let next = if lends(caller, &known) { format!("what {LENT} has of other makers' models, before all else") } else if switched_off(caller).is_empty() { or(best(caller, &known, &[]), "any") } else { instead(caller, &[]) };
             caller.say(format!("Use {next}. Left of the week: {}", or(told(&known), "unknown")));
             0
         }
@@ -295,7 +383,8 @@ pub fn main(caller: &Caller, words: &[String]) -> i32 {
 
 /// Percent left of the week and of the five hours, and when the week ends (seconds since 1970).
 type Left = (Option<f64>, Option<f64>, Option<i64>);
-type Ask = fn(&Caller) -> Option<Left>;
+/// One for each of its `entries`, or none.
+type Ask = fn(&Caller) -> Vec<Left>;
 
 /// How long one may take to answer.
 const PATIENCE: Duration = Duration::from_secs(25);
@@ -303,8 +392,8 @@ const PATIENCE: Duration = Duration::from_secs(25);
 /// How each is asked for what is left of it.
 fn asker(app: Provider) -> Ask {
     match app {
-        Provider::Claude => claude,
-        Provider::Codex => codex,
+        Provider::Claude => |caller| claude(caller).into_iter().collect(),
+        Provider::Codex => |caller| codex(caller).into_iter().collect(),
         Provider::Google => google,
     }
 }
@@ -415,12 +504,17 @@ fn codex(caller: &Caller) -> Option<Left> {
     limits.is_object().then(|| (left(true), left(false), window(true).and_then(|each| each["resetsAt"].as_i64())))
 }
 
-fn google(caller: &Caller) -> Option<Left> {
-    let said: Value = serde_json::from_str(&hear(start(caller, &[Provider::Google.app(), "--mode", "plan", "--output-format", "json", "-p", "/usage"])?, "", all)?).ok()?;
-    let own = said["command"]["data"].list("groups").iter().find(|group| group.str("name").to_lowercase().contains("gemini"))?;
-    let bucket = |window: &str| own.list("buckets").iter().rfind(|each| !each.is("disabled") && each.str("window") == window);
-    let left = |window: &str| bucket(window).map(|each| 100.0 * each.num("remaining_fraction"));
-    Some((left("weekly"), left("5h"), bucket("weekly").and_then(|each| utc(each.str("reset_time")))))
+/// Its own models have one limit, and those of the other makers that it lends another.
+fn google(caller: &Caller) -> Vec<Left> {
+    let said = start(caller, &[Provider::Google.app(), "--mode", "plan", "--output-format", "json", "-p", "/usage"]).and_then(|child| hear(child, "", all));
+    let Some(said) = said.and_then(|said| serde_json::from_str::<Value>(&said).ok()) else { return Vec::new() };
+    let of = |own: bool| {
+        let group = said["command"]["data"].list("groups").iter().find(|group| group.str("name").to_lowercase().contains("gemini") == own)?;
+        let bucket = |window: &str| group.list("buckets").iter().rfind(|each| !each.is("disabled") && each.str("window") == window);
+        let left = |window: &str| bucket(window).map(|each| 100.0 * each.num("remaining_fraction"));
+        Some((left("weekly"), left("5h"), bucket("weekly").and_then(|each| utc(each.str("reset_time")))))
+    };
+    [true, false].into_iter().map(|own| of(own).unwrap_or((None, None, None))).collect()
 }
 
 /// "2027-01-02T01:24:47Z" as seconds since 1970.
