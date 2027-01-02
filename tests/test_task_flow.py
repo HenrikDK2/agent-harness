@@ -14,6 +14,11 @@ class Flow(TaskCase):
         said = self.task("start", "1", who="w1")
         self.assertIn("1. make a", said)
         self.assertIn("2. make b", said)
+        self.assertIn("run `agent task art` before you begin", said)
+        guide = self.task("art", who="w1")  # The outline comes first, and holds nothing up.
+        self.assertLess(guide.index("1. OUTLINE"), guide.index("2. PARTS"))
+        self.assertLess(guide.index("2. PARTS"), guide.index("3. SURFACE"))
+        self.assertIn("At most 2 rounds, then go on", guide)
         self.assertIn("Still open:\n  2. make b", self.item(1, "a.txt", "new\n"))
         self.assertIn("1 of 2 items done", self.task(who="lead"))
         self.assertIn("Handed in", self.item(2, "b.txt", "new\n"))
@@ -24,6 +29,7 @@ class Flow(TaskCase):
         self.task("pass", "1", who="w1", code=1)
         said = self.task("review", "1", who="r1")
         self.assertIn("The worker: wrote a.txt", said)
+        self.assertIn("Small differences you report, they fail nothing", said)
         self.assertIn("is on main", self.task("pass", "1", who="r1"))
         self.assertEqual(self.main("a.txt") + self.main("b.txt"), "new\nnew\n")
         self.assertEqual((self.repo / "a.txt").read_text(), "new\n")
@@ -36,6 +42,7 @@ class Flow(TaskCase):
     def test_a_small_change_needs_no_review(self):
         said = self.task("quick", "fix a", who="lead")
         self.assertIn(str(self.copy()), said)
+        self.assertIn("agent task art", said)
         self.write("a.txt", "fixed\n", self.copy())
         self.assertIn("On main", self.task("done", "1", "fixed a", cwd=self.copy(), who="lead"))
         self.assertEqual(self.main("a.txt"), "fixed\n")

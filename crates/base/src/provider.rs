@@ -395,6 +395,16 @@ impl Provider {
             }
         }
     }
+
+    /// How an agent of this app sends a scout. The app's own takes its place where ours is not there yet.
+    pub fn send_a_scout(self) -> String {
+        let own = self.builtin_scout();
+        match self {
+            Claude => format!("Agent, subagent_type `{SCOUT}`, else `{own}`"),
+            Codex => format!("spawn_agent, agent_type `{SCOUT}`, else `{own}`, fork_turns \"none\""),
+            Google => format!("invoke_subagent, TypeName `{SCOUT}`, else `{own}`"),
+        }
+    }
 }
 
 /// Where T3 Code keeps the settings folders of its Antigravity agents, one each, which `agy` gets as `GEMINI_HOME`.

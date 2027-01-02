@@ -10,6 +10,7 @@ pub struct Above {
     pub answer: fn(&UnixStream, &Out, i32),
     pub read_request: fn(&UnixStream) -> Option<(Vec<Vec<u8>>, Vec<File>)>,
     pub task: fn(&[Vec<u8>], i32) -> i32,
+    pub again: fn(&std::path::Path) -> Option<String>,
 }
 
 static ABOVE: OnceLock<Above> = OnceLock::new();
@@ -42,5 +43,10 @@ pub(crate) mod daemon {
 pub(crate) mod task {
     pub fn run(args: &[Vec<u8>], asker: i32) -> i32 {
         (super::above().task)(args, asker)
+    }
+
+    /// What an agent in this folder is told after its conversation was shortened.
+    pub fn again(folder: &std::path::Path) -> Option<String> {
+        (super::above().again)(folder)
     }
 }

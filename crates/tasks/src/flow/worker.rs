@@ -84,6 +84,12 @@ fn make_copy(repo: &Repo, task: &Value) -> Result<()> {
     })
 }
 
+/// Something to be looked at goes from the outline to the details. Advice, not a gate: no step waits for anybody.
+pub(super) fn art(repo: &Repo, _: &Words) -> Result<()> {
+    repo.caller.say(include_str!("art.md").trim_end());
+    Ok(())
+}
+
 /// All that the worker has to know, and the commands that it ends with.
 pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
     let (caller, id) = (repo.caller, task.id());
@@ -107,6 +113,7 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
               Start no helpers for the work itself. Cannot do it? agent task stuck {id} \"WHY\". Only the user can decide? agent task ask {id} \"QUESTION\""
         );
     }
+    said += "\nIs it something to be looked at (a model, a picture, an animation, a screen)? Its outline comes first, then the details: run `agent task art` before you begin.";
     let direct = repo.config().direct.join(", ");
     if !direct.is_empty() {
         let from = repo.checkout().map(|folder| text(&folder)).unwrap_or_default();

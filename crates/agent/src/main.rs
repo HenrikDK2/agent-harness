@@ -20,6 +20,7 @@ fn main() {
         answer: daemon::answer,
         read_request: daemon::read_request,
         task: task::run,
+        again: task::again,
     });
     sys::standard_files();
     sys::default_sigpipe();

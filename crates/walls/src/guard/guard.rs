@@ -13,13 +13,16 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+mod again;
 mod beside;
 mod left_out;
 mod models;
 mod project;
+mod scout;
 pub(crate) use project::settings_go;
 mod shell;
 mod tools;
+mod waste;
 
 pub use beside::{folder as kept_folder, MARK as KEPT_MARK};
 pub use models::typed;
@@ -79,22 +82,23 @@ fn join(folder: &Path, name: &str) -> PathBuf {
 /// `agent harness guard` as the app calls it. It decides in its own process: asking the daemon costs more than it saves.
 pub fn run() -> i32 {
     let mut input = stdin();
-    if starts_a_session(&input) {
-        return 0;
-    }
-    if let Some(told) = invocation(&input) {
+    if let Some(told) = again::started(&input).or_else(|| invocation(&input)) {
         return told;
     }
-    if !needed(&input) {
-        return 0;
+    if let Some(told) = scout::sent(&input) {
+        return told;
     }
-    input.push(b'\n');
-    decide(&input)
-}
-
-/// Settings of before still call this at the start of a session, where there is nothing to guard.
-fn starts_a_session(input: &[u8]) -> bool {
-    memchr::memmem::find(input, b"\"SessionStart\"").is_some() && json::parse(input).is_some_and(|said| said.get("hook_event_name").and_then(Value::str) == Some(b"SessionStart"))
+    again::before_a_call(&input);
+    let code = if needed(&input) {
+        input.push(b'\n');
+        decide(&input)
+    } else {
+        0
+    };
+    if code == 0 {
+        again::say();
+    }
+    code
 }
 
 /// The input without the line ends at its end and without NULs, as a shell takes it.
@@ -125,6 +129,8 @@ fn needed(input: &[u8]) -> bool {
         || starts_a_helper(input)
         || models::TOOLS.iter().any(|each| holds(each))
         || holds("systemd-run")
+        // The build tools: in a project without `agent task` too.
+        || ["cargo", "cmake", "meson", "ninja", "make", "zig build", "swift ", "dotnet ", "go ", "pytest", "py.test", "npm ", "pnpm ", "yarn "].iter().any(|each| holds(each))
         || roomed(input)
         // What is no longer JSON goes to the guard, which tells of it.
         || input.first().is_some_and(|&c| c != b'{')
@@ -187,6 +193,9 @@ fn invocation(input: &[u8]) -> Option<i32> {
     let mut answer = Value::Obj(Vec::new());
     if held {
         answer.set("terminationBehavior", Value::text("terminate"));
+    } else if let Some(told) = again::checkpoint(&said, &folder) {
+        let step = Value::object([("systemMessage", Value::object([("systemMessage", Value::text(told))]))]);
+        answer.set("injectSteps", Value::Arr(vec![step]));
     }
     say(1, &json::dump(&answer, false));
     Some(0)
@@ -210,7 +219,8 @@ fn project_folder(given: Option<&Value>) -> Option<PathBuf> {
 const PROJECT_FOLDER: &str = "CLAUDE_PROJECT_DIR";
 
 fn say(stream: i32, text: &[u8]) {
-    let line = [text, b"\n"].concat();
+    let with = if stream == 1 { again::with(text) } else { None };
+    let line = [with.as_deref().unwrap_or(text), b"\n"].concat();
     let _ = match stream {
         1 => std::io::stdout().write_all(&line).and_then(|()| std::io::stdout().flush()),
         _ => std::io::stderr().write_all(&line),
@@ -443,8 +453,14 @@ fn judge(raw: &[u8]) -> Option<i32> {
     if leaves_the_slice(&text) {
         return Some(deny(app, b"Not run: `systemd-run --user` would leave the limits that agents run under and weigh as much as the user's own programs. Add --slice-inherit: systemd-run --user --slice-inherit ..."));
     }
-    if projects.is_empty() || text.chars().all(is_space) {
+    if projects.is_empty() {
+        return waste::unmanaged(&text, &cwd).map(|why| deny(app, why.as_bytes()));
+    }
+    if text.chars().all(is_space) {
         return None;
+    }
+    if let Some(why) = waste::managed(&text, &cwd, &projects, given.get("agent_id").is_some_and(Value::truthy)) {
+        return Some(deny(app, why.as_bytes()));
     }
     // Codex takes a changed command only with "allow". Where it may still ask the user, that would answer for them.
     let mut asks = models::asks_user(&given);

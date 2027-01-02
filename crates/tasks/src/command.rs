@@ -37,6 +37,19 @@ impl Caller {
         })
     }
 
+    /// The same caller, as if it stood in this folder.
+    pub(crate) fn in_folder(&self, folder: &std::path::Path) -> io::Result<Caller> {
+        Ok(Caller {
+            folder: folder.to_path_buf(),
+            env: self.env.clone(),
+            pid: self.pid,
+            program: self.program.clone(),
+            input: self.input.try_clone()?,
+            output: self.output.try_clone()?,
+            errors: self.errors.try_clone()?,
+        })
+    }
+
     pub fn var_os(&self, name: &str) -> Option<&OsStr> {
         self.env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_os_str())
     }

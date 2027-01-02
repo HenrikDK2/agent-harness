@@ -7,6 +7,7 @@ use super::shell::refuse_command;
 use super::{bytes, join, real};
 use crate::json::Value;
 use crate::room::NOTES;
+use agent_base::provider::Provider;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -83,8 +84,49 @@ pub(super) fn refuse(given: &Value) -> Option<Vec<u8>> {
         }
         b"Edit" | b"Write" => refuse_edit(&child(&folder, file("file_path")?))?,
         b"NotebookEdit" => refuse_edit(&child(&folder, file("notebook_path")?))?,
-        _ => None,
+        tool => refuse_helper(Provider::of_helper_tool(std::str::from_utf8(tool).ok()?)?, what, &folder),
     }
+}
+
+/// Why the app does not start this helper of its own: in a main checkout with `.agent.toml`, also one without a list of
+/// tasks yet, as in a fresh clone, a helper is sent to `agent task`. One that only looks something up is not, and a call
+/// in a form that is not known here passes.
+fn refuse_helper(app: Provider, what: &Value, folder: &Path) -> Option<Vec<u8>> {
+    let folder = real(folder);
+    let root = folder.ancestors().find(|each| join(each, ".git").exists())?;
+    if folder.starts_with(real(&caches().join("agent-harness"))) || !join(root, ".git").is_dir() || !join(root, ".agent.toml").is_file() {
+        return None;
+    }
+    let text = |from: &Value, name: &str| from.get(name).and_then(Value::str).map(<[u8]>::to_vec);
+    // As words of their own: "subagent tasks" sends nobody there.
+    let part = |c: Option<&u8>| c.is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    // Where the whole path needs quotes, one closes between the two words.
+    let sent = |prompt: &[u8]| {
+        memchr::memmem::find_iter(prompt, b"agent").any(|at| {
+            let rest = &prompt[at + 5..];
+            let rest = rest.strip_prefix(b"'").or_else(|| rest.strip_prefix(b"\"")).unwrap_or(rest);
+            !part(prompt[..at].last()) && rest.strip_prefix(b" task").is_some_and(|after| !part(after.first()))
+        })
+    };
+    let looks = |kind: Option<Vec<u8>>| kind.is_some_and(|kind| app.look_kinds().iter().any(|each| each.as_bytes() == kind));
+    let kept_back = match app {
+        Provider::Codex => {
+            let prompt = text(what, "message").or_else(|| match what.get("items") {
+                Some(Value::Arr(items)) => Some(items.iter().filter_map(|item| text(item, "text")).collect::<Vec<_>>().join(&b' ')),
+                _ => None,
+            })?;
+            // Codex's server can seal the message, which only it reads then: one long word of base64, in whatever form it
+            // takes. A sealed text taken for a task would stop every worker of a Codex lead, which costs far more.
+            let sealed = prompt.len() >= 100 && prompt.iter().all(|&c| c.is_ascii_alphanumeric() || b"+/-_=.".contains(&c));
+            !prompt.is_empty() && !sealed && !sent(&prompt) && !looks(text(what, app.kind_field()))
+        }
+        Provider::Google => match what.get("Subagents") {
+            Some(Value::Arr(helpers)) => helpers.iter().any(|each| text(each, "Prompt").is_some_and(|prompt| !sent(&prompt)) && !looks(text(each, app.kind_field()))),
+            _ => false,
+        },
+        Provider::Claude => !sent(&text(what, "prompt")?) && !looks(text(what, app.kind_field())),
+    };
+    kept_back.then(|| b"Not started: this project's work goes through `agent task`, which says how to start its workers. To look things up, in code or on the web: a scout, by its type. Something small: do it yourself, agent task quick \"WHAT\".".to_vec())
 }
 
 /// Whether this is the `.agent.toml` of a checkout whose work goes through `agent task`.

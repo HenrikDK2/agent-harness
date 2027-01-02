@@ -1,0 +1,28 @@
+//! What an agent is told after its app shortened the conversation: who it is here, and what it was at.
+
+use std::path::Path;
+
+use super::book::{called, who};
+use crate::repo::{me, quote, short, text, Fields, Repo};
+use crate::Caller;
+
+const SHORTENED: &str = "The conversation was shortened.";
+
+pub fn again(folder: &Path) -> Option<String> {
+    let caller = Caller::own().ok()?.in_folder(folder).ok()?;
+    let repo = Repo::look(&caller).ok()?;
+    let book = repo.read().ok()?;
+    let (me, here) = (me(&caller, &book), repo.worker_slot());
+    let open: Vec<_> = book.list("tasks").iter().filter(|task| !matches!(task.str("state"), "accepted" | "dropped")).collect();
+    if let Some(task) = open.iter().find(|task| task.str("state") == "running" && (!me.is_empty() && who(task) == me || here.is_some_and(|slot| task.int("slot") == slot))) {
+        let copy = quote(&text(&repo.slot(task.text("slot"))));
+        if !task.is("quick") || here.is_some() {
+            return Some(format!("{SHORTENED} You are the worker of bundle {}. Your copy, the only place you work in: cd {copy}. What is asked, what is done and how to hand in: `agent task` in your copy. Run it now.", short(&called(task), 200)));
+        }
+        return Some(format!("{SHORTENED} You were making a small change: \"{}\", in your copy: {copy}. Then: agent task done {} \"WHAT CHANGED\". All else: agent task", short(task.str("name"), 200), task.id()));
+    }
+    if let Some(task) = open.iter().find(|task| !me.is_empty() && task.str("reviewer") == me) {
+        return Some(format!("{SHORTENED} You are the reviewer of bundle {}: agent task review {} shows all of it again.", short(&called(task), 200), task.id()));
+    }
+    (here.is_none() && !open.is_empty() && book.str("manager") == me).then(|| format!("{SHORTENED} You lead this project's tasks: `agent task` shows their state and how you work."))
+}

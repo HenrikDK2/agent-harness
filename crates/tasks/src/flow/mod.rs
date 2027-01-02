@@ -7,19 +7,24 @@
 //!   review   the one look at a whole bundle
 //!   check    the project's check, compared with main
 //!   land     bringing finished work to main
+//!   open     what the user asked to see on their screen
+//!   again    who an agent is, after its conversation was shortened
 
+mod again;
 mod book;
 mod check;
 mod ladder;
 mod land;
 mod lead;
 mod load;
+mod open;
 mod review;
 mod rooms;
 mod worker;
 
 use crate::repo::{words_from, Repo};
 use crate::{stop, Caller, Result};
+pub use again::again;
 
 pub const USAGE: &str = r#"agent task                            what to do now
 agent task quick "WHAT"               a small change that you make yourself: gives you a copy of the code, no review
@@ -37,6 +42,8 @@ agent task land ID                    put it on main now: after the user's own e
 agent task drop ID [N] "USER'S WORDS" the user no longer wants it
 agent task pause "USER'S WORDS" [--finish]   stop all work, or with --finish only start nothing new
 agent task resume                     go on
+agent task open "USER'S WORDS" -- COMMAND...   open for the user what they asked to see, on their screen. Only the lead
+agent task art                        how to make something to be looked at: outline first
 agent task show [ID]                  all bundles, or everything about one
 agent task init [--shared] [--main BRANCH]   set up this repository. --shared: all agents here have the same ID
 Use - as the words to read them from standard input."#;
@@ -94,6 +101,8 @@ const COMMANDS: &[Command] = &[
     Command { name: "drop", action: lead::drop, takes: (2, 3), options: &[] },
     Command { name: "pause", action: lead::pause, takes: (1, 1), options: &["--finish!"] },
     Command { name: "resume", action: lead::resume, takes: (0, 0), options: &[] },
+    Command { name: "open", action: open::open, takes: (2, MANY), options: &[] },
+    Command { name: "art", action: worker::art, takes: (0, 0), options: &[] },
     Command { name: "show", action: lead::show, takes: (0, 1), options: &[] },
     Command { name: "init", action: lead::init, takes: (0, 0), options: &["--shared!", "--main"] },
 ];
@@ -115,7 +124,7 @@ fn parse(caller: &Caller, command: &'static Command, words: &[String]) -> Result
             if word == "--" && !only_words {
                 only_words = true;
             } else {
-                found.given.push(words_from(caller, word)?);
+                found.given.push(if only_words { word.clone() } else { words_from(caller, word)? });
             }
             continue;
         }

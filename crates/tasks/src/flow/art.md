@@ -1,0 +1,9 @@
+Something to be looked at: the outline first, then the details.
+1. OUTLINE. Before any detail: the whole in one plain colour, with its size, proportions, pose and large shapes (a flat picture: the composition; a place: its plan and largest masses; motion: the main poses and their timing). Start from the closest good thing in the project. Draw 4 to 6 clearly different ones on ONE sheet, beside the picture to be matched if there is one, seen from the sides people will see. Go on with the best.
+   Good enough: you know at a glance what it is, and the large shapes sit right. At most 2 rounds, then go on: what is slightly off you mend together with the details. Nobody has to approve it.
+2. PARTS, largest first, and before the others the one people look at first, often a face.
+3. SURFACE: material, colour, light, small detail. Try it on one typical piece, then on all, and look at it where it will be used.
+Each round: list all that is off, mend all of it, the largest first, and only then look again. Two rounds and not clearly better? Change the method, not the values. Is a large shape wrong after all? Mend the shape, never cover it with detail.
+A picture to be matched: draw ours from the same side, distance and pose. `agent compare THEIRS OURS` shows what is off; your eye decides. Any other picture only gives the feel. Never trace one or take its pixels. Must it look real? Go by photos, not by drawings or renders.
+A SCREEN: its outline is the layout, with real content, on a phone and on a large window: the most important thing first, nothing cut off or overlapping. Then its use: everything works with keyboard and pointer, also empty, loading and failed. Then the finish, in the project's own theme. `agent layout PICTURE...` finds what is out of line.
+Done: it is what the user asked, and nothing catches the eye. Name small leftovers in your report; they hold nothing up.

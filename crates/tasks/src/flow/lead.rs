@@ -9,8 +9,10 @@ use crate::copies::disk;
 use crate::repo::{ago, event, me, now, quote, short, text, unlimited, Fields, Repo};
 use crate::{stop, Result};
 
-const HOW: &str = "You lead. Questions, scripts and small edits you do yourself: agent task quick \"WHAT\" gives you a copy to edit, and no review.\n\
-Bigger work a worker does: agent task add \"THE USER'S WORDS\"... --to ID | --new \"NAME\". Put what belongs together in one bundle: one worker reads the code once for all of it. Look nothing up for a worker, it reads for itself.";
+const HOW: &str = "You lead. Web search, research, more than 5 files to read: send scouts, one for each separate topic, at most 4, all at once. You compare, judge and write.\n\
+Scripts and small edits you do yourself: agent task quick \"WHAT\" gives you a copy to edit, and no review.\n\
+Bigger work a worker does: agent task add \"THE USER'S WORDS\"... --to ID | --new \"NAME\". Put what belongs together in one bundle: one worker reads the code once for all of it. Look nothing up for a worker, it reads for itself.\n\
+The user wants to see something on their screen: agent task open \"THEIR WORDS\" -- COMMAND";
 
 /// A helper's call goes back to its own bundle.
 fn only_lead(repo: &Repo, what: &str) -> Result<()> {

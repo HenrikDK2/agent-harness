@@ -190,6 +190,25 @@ pub(crate) fn settings_go(gitdir: &Path, slots: &Path, agent: &str, cwd: &Path) 
     !thread.is_empty() && !leads && started
 }
 
+/// Whether another thread sent this one for a part of its work.
+pub(super) fn delegated() -> bool {
+    thread().starts_with(agent_base::DELEGATED.as_bytes())
+}
+
+/// Whether this agent has to read the code itself: one that was delegated, or that builds or reviews a bundle here. Never the lead.
+pub(super) fn looks_itself(folders: impl IntoIterator<Item = PathBuf>, session: &[u8]) -> bool {
+    if delegated() {
+        return true;
+    }
+    let thread = thread();
+    let Some(Some((gitdir, _))) = project_of(folders) else { return false };
+    let book = book(&join(&gitdir, "agent/tasks.json"));
+    let me = if thread.is_empty() { session } else { &thread };
+    let is = |of: Option<&Value>, name: &str| of.and_then(|of| of.get(name)).and_then(Value::str) == Some(me);
+    let reviews = matches!(book.as_ref().and_then(|book| book.get("tasks")), Some(Value::Arr(tasks)) if tasks.iter().any(|task| is(Some(task), "reviewer")));
+    !me.is_empty() && !is(book.as_ref(), "manager") && (reviews || took(book.as_ref(), me))
+}
+
 /// Whether this thread has been a worker of any bundle on the list.
 fn took(book: Option<&Value>, thread: &[u8]) -> bool {
     let all = |of: Option<&Value>, name: &str| match of.and_then(|of| of.get(name)) {
