@@ -3,7 +3,7 @@
 //! and Claude's changed only once, where it still holds the words of an earlier version that kept workers from sending
 //! scouts. Google's entry has nothing that could say less. The settings can hold secrets, so nothing of them is printed or noted.
 
-use agent_base::provider::{Provider, ALL, Role};
+use agent_base::provider::{Provider, ALL};
 use serde_json::{json, Map, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -27,7 +27,7 @@ struct Less {
 }
 
 fn less(app: Provider) -> Option<Less> {
-    let drops = app.profile(Role::Worker).drops;
+    let drops = app.worker_drops();
     match app {
         Provider::Claude => Some(Less { args: format!("--disallowedTools={} --disable-slash-commands", drops.join(",")), env: &LESS, lost: "--disallowed" }),
         Provider::Codex => Some(Less { args: drops.iter().map(|feature| format!("--disable {feature}")).collect::<Vec<_>>().join(" "), env: &[], lost: "--enable" }),

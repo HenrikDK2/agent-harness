@@ -20,48 +20,8 @@ pub const ALL: [Provider; 3] = [Claude, Codex, Google];
 pub const SCOUT: &str = "scout";
 /// What stands in each file of the scout's that the harness wrote. One without it is the user's.
 pub const WRITTEN: &str = "Written by agent-harness";
-/// The rounds of looking up after which a scout is told to answer. Set from one day's scouts: the median took 33.
-pub const SCOUT_ROUNDS: u32 = 40;
-/// Each kind of agent that the harness has at work.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Role {
-    Scout,
-    Worker,
-    Judge,
-    Lead,
-    /// A helper that a worker or judge starts, other than a scout.
-    Helper,
-}
-
-pub const ROLES: [Role; 5] = [Role::Scout, Role::Worker, Role::Judge, Role::Lead, Role::Helper];
-
-impl Role {
-    pub fn name(self) -> &'static str {
-        match self {
-            Role::Scout => SCOUT,
-            Role::Worker => "worker",
-            Role::Judge => "judge",
-            Role::Lead => "lead",
-            Role::Helper => "helper",
-        }
-    }
-}
-
-/// What an agent of one role needs, and what it may cost. The slim entries in T3 Code and the scout are made from it,
-/// and `agent usage` holds the sessions against it.
-pub struct Profile {
-    /// The tools the role needs.
-    pub tools: &'static [&'static str],
-    /// What the harness takes away where it makes the agent: tools of Claude's, features of Codex's.
-    pub drops: &'static [&'static str],
-    /// Tokens at the start, and rounds.
-    pub start: u32,
-    pub rounds: u32,
-    /// Why a release may make its start larger. Written for one release, and removed after it.
-    pub grown: Option<&'static str>,
-}
-
-/// `request_secret`: none of 211 sessions of workers and judges asked for one; a worker reports to its lead.
+/// The turns after which Claude stops a scout. The median of one day took 33.
+const SCOUT_TURNS: u32 = 60;
 const DROPPED_CLAUDE: &[&str] = &["AskUserQuestion", "ScheduleWakeup", "ReportFindings", "ListAgents", "Skill", "mcp__t3-code__request_secret"];
 const DROPPED_CODEX: &[&str] = &["apps", "plugins", "image_generation", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "goals", "tool_suggest", "skill_mcp_dependency_install", "workspace_dependencies"];
 /// A scout starts no helper either.
@@ -397,44 +357,12 @@ impl Provider {
         matches!(first.as_str(), "scout" | "explore" | "explorer" | "research" | "search" | "find" | "look" | "lookup" | "locate")
     }
 
-    pub fn profile(self, role: Role) -> Profile {
-        let (tools, drops): (&'static [&'static str], &'static [&'static str]) = match (role, self) {
-            (Role::Scout, Claude) => (&["Read", "Bash", "WebSearch", "WebFetch"], &[]),
-            (Role::Scout, Codex) => (&["functions"], SCOUT_CODEX),
-            (Role::Scout, Google) => (&["read_file", "run_command", "search_web", "read_url_content"], &[]),
-            (Role::Worker | Role::Judge, Claude) => (&["Bash", "Read", "Edit", "Write", "Agent", "ToolSearch"], DROPPED_CLAUDE),
-            (Role::Worker | Role::Judge, Codex) => (&["functions", "collaboration"], DROPPED_CODEX),
-            (Role::Worker | Role::Judge, Google) => (&["read_file", "edit_file", "write_file", "run_command", "invoke_subagent"], &[]),
-            // The user's own entry: nothing is taken from it.
-            (Role::Lead, Claude) => (&["Bash", "Read", "Agent", "ToolSearch", "AskUserQuestion"], &[]),
-            (Role::Lead, Codex) => (&["functions", "collaboration"], &[]),
-            (Role::Lead, Google) => (&["read_file", "run_command", "invoke_subagent"], &[]),
-            (Role::Helper, Claude) => (&["Bash", "Read", "Edit", "Write"], &[]),
-            (Role::Helper, Codex) => (&["functions"], &[]),
-            (Role::Helper, Google) => (&["read_file", "edit_file", "write_file", "run_command"], &[]),
-        };
-        // Set from the sessions of 2026-12-31: scouts started with 10,062 tokens, the others with 17,555 and took 142 rounds.
-        let (start, rounds) = match role {
-            Role::Scout => (8_000, SCOUT_ROUNDS),
-            Role::Worker => (18_000, 140),
-            Role::Judge => (18_000, 60),
-            Role::Lead => (22_000, 200),
-            Role::Helper => (18_000, 60),
-        };
-        Profile { tools, drops, start, rounds, grown: None }
-    }
-
-    /// The bytes that the harness itself puts before an agent of this role at its start: the rules, and its definition.
-    pub fn start_text(self, role: Role, rules: &str) -> usize {
-        let own = if role == Role::Scout { self.scout_files(Path::new("")).iter().map(|(_, text)| text.len()).sum() } else { 0 };
-        rules.len() + own
-    }
-
-    /// The patterns of all files of all its sessions, under its settings folder.
-    pub fn all_transcripts(self) -> Vec<String> {
+    /// What the harness takes away from a worker: tools of Claude's, features of Codex's.
+    pub fn worker_drops(self) -> &'static [&'static str] {
         match self {
-            Claude | Google => self.transcripts("*", ""),
-            Codex => self.transcripts("", ""),
+            Claude => DROPPED_CLAUDE,
+            Codex => DROPPED_CODEX,
+            Google => &[],
         }
     }
 
@@ -452,30 +380,19 @@ impl Provider {
     pub fn scout_files(self, folder: &Path) -> Vec<(PathBuf, String)> {
         let file = self.scout_file(folder);
         match self {
-            // `maxTurns` is the app's own stop, behind the guard's.
-            Claude => vec![(file, format!("---\n# {WRITTEN}.\nname: {SCOUT}\ndescription: {ABOUT}\ntools: {}\nmaxTurns: {}\n---\n{BRIEF}\n", self.profile(Role::Scout).tools.join(", "), SCOUT_ROUNDS * 3 / 2))],
+            Claude => vec![(file, format!("---\n# {WRITTEN}.\nname: {SCOUT}\ndescription: {ABOUT}\ntools: {}\nmaxTurns: {}\n---\n{BRIEF}\n", "Read, Bash, WebSearch, WebFetch", SCOUT_TURNS))],
             // A role file is a layer of the configuration. Codex has no key that names the tools, only features.
             Codex => {
-                let off: String = self.profile(Role::Scout).drops.iter().map(|feature| format!("{feature} = false\n")).collect();
+                let off: String = SCOUT_CODEX.iter().map(|feature| format!("{feature} = false\n")).collect();
                 let model = crate::models::latest(folder, folder, self.sizes().1, "").map_or_else(String::new, |model| format!("model = \"{model}\"\nmodel_reasoning_effort = \"low\"\n"));
                 vec![(file, format!("# {WRITTEN}.\nname = \"{SCOUT}\"\ndescription = \"{ABOUT}\"\n{model}developer_instructions = \"{BRIEF}\"\n\n[features]\n{off}"))]
             }
             // agy reads an agent only as part of a plugin.
             Google => {
                 let plugin = folder.join("config/plugins/agent-harness/plugin.json");
-                let agent = format!("---\n# {WRITTEN}.\nname: {SCOUT}\ndescription: {ABOUT}\nsubagent: true\nmainAgent: false\ntools: [{}]\n---\n{BRIEF}\n", self.profile(Role::Scout).tools.join(", "));
+                let agent = format!("---\n# {WRITTEN}.\nname: {SCOUT}\ndescription: {ABOUT}\nsubagent: true\nmainAgent: false\ntools: [{}]\n---\n{BRIEF}\n", "read_file, run_command, search_web, read_url_content");
                 vec![(file, agent), (plugin, format!("{{\"name\": \"agent-harness\", \"description\": \"{WRITTEN}.\"}}\n"))]
             }
-        }
-    }
-
-    /// How an agent of this app sends a scout. The app's own takes its place where ours is not there yet.
-    pub fn send_a_scout(self) -> String {
-        let own = self.builtin_scout();
-        match self {
-            Claude => format!("Agent, subagent_type `{SCOUT}`, else `{own}`"),
-            Codex => format!("spawn_agent, agent_type `{SCOUT}`, else `{own}`, fork_turns \"none\""),
-            Google => format!("invoke_subagent, TypeName `{SCOUT}`, else `{own}`"),
         }
     }
 }
