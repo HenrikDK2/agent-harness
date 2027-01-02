@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 
 /// Seconds. All tests that take this long are not for trying things out.
 const LONG: f64 = 120.0;
+/// So many tests in one package are not for trying things out either.
+const MANY: usize = 100;
+/// So many modules are named at most.
+const NAMED: usize = 8;
 const OPTIMIZED: &str = "quick builds only: the optimized one is made at a release";
 
 const TOOLS: [&str; 14] = ["cargo", "cmake", "meson", "ninja", "make", "zig", "swift", "dotnet", "go", "pytest", "py.test", "npm", "pnpm", "yarn"];
@@ -132,9 +136,38 @@ fn check_seconds(gitdir: &Path) -> f64 {
     last.get(last.len() / 2).copied().unwrap_or(0.0)
 }
 
+/// The build tool behind the project's own scripts that run it, as in `bin/run cargo test`; else the words as they are.
+fn behind(words: &[String]) -> &[String] {
+    let tool = |word: &String| TOOLS.contains(&word.rsplit('/').next().unwrap_or_default());
+    let at = words.iter().position(|word| tool(word) || !word.contains('/') && !word.starts_with('-'));
+    at.filter(|&at| tool(&words[at])).map_or(words, |at| &words[at..])
+}
+
+/// Whether this compiles or runs compiled tests, so that it waits for its turn (`agent_base::turn`). What only starts a program does not:
+/// that can run for hours. Nor does one that also hands in: the check takes a turn of its own, and would wait for this one.
+pub fn heavy(command: &str) -> bool {
+    if !names_a_tool(command) || guard::checks(command) {
+        return false;
+    }
+    let verbs = ["build", "b", "test", "t", "bench", "check", "clippy", "nextest", "rustc", "compile", "--build", "make", "ninja", "build-exe", "build-lib"];
+    rules::commands(command, 0).is_ok_and(|(all, _)| {
+        all.iter().any(|each| {
+            let words: Vec<String> = rules::without_wrappers(rules::bare(each)).iter().map(|word| word.1.clone().unwrap_or_else(|| word.0.clone())).collect();
+            let mut words = behind(&words).to_vec();
+            if let Some(tool) = words.first_mut() {
+                *tool = tool.rsplit('/').next().unwrap_or_default().into();
+            }
+            let asks = words.iter().any(|word| ["--help", "--version", "--list"].contains(&word.as_str()));
+            let light = matches!(words.first().map(String::as_str), None | Some("npm" | "pnpm" | "yarn" | "pytest" | "py.test"));
+            !asks && !light && verbs.contains(&verb_of(&words).rsplit(' ').next().unwrap_or_default())
+        })
+    })
+}
+
 /// One sentence when this process, as `room::plain` gives its words, makes an optimized build or runs all
 /// tests of a long project. `top` is the top of the copy that it counts for.
 pub fn sentence(words: &[String], at: &Path, top: &Path, gitdir: &Path) -> Option<String> {
+    let words = behind(words);
     let shown = || words.join(" ").chars().take(80).collect::<String>();
     if optimized(words) {
         return Some(format!("`{}` makes an optimized build, and there are {OPTIMIZED}. Run it without that.", shown()));
@@ -146,6 +179,100 @@ pub fn sentence(words: &[String], at: &Path, top: &Path, gitdir: &Path) -> Optio
         }
     }
     None
+}
+
+/// What git prints there, or nothing.
+fn git(at: &Path, args: &[&str]) -> Option<String> {
+    let run = std::process::Command::new("git").arg("-C").arg(at).args(args).output().ok()?;
+    run.status.success().then(|| String::from_utf8_lossy(&run.stdout).into_owned())
+}
+
+/// The package that a `cargo test` in this copy runs all tests of, and the words before its name for the test program.
+fn whole_package(words: &[String], at: &Path, top: &Path) -> Option<(String, PathBuf)> {
+    let verb = verb_of(words);
+    if !matches!(verb.as_str(), "cargo test" | "cargo t" | "cargo nextest") {
+        return None;
+    }
+    let name = verb.rsplit(' ').next().unwrap_or_default();
+    let mut args = words.iter().skip_while(|word| *word != name).skip(1).peekable();
+    if name == "nextest" && args.next().is_none_or(|first| first != "run") {
+        return None;
+    }
+    let mut package = None;
+    while let Some(word) = args.next() {
+        let (option, given) = word.split_once('=').map_or((word.as_str(), None), |(option, given)| (option, Some(given.to_string())));
+        match option {
+            "-p" | "--package" => package = given.or_else(|| args.next().cloned()),
+            "--test" | "--bin" | "--bins" | "--example" | "--examples" | "--doc" | "--no-run" | "--list" | "--help" | "-h" | "-E" | "--workspace" | "--all" => return None,
+            "-j" | "--jobs" | "-F" | "--features" | "--target" | "--target-dir" | "--color" | "--message-format" | "--profile" | "--cargo-profile" | "--manifest-path" | "--test-threads" | "--skip" | "--config-file" | "--retries" | "--status-level" | "--final-status-level" | "--failure-output" | "--success-output" => {
+                if given.is_none() {
+                    args.next();
+                }
+            }
+            _ if option.starts_with('-') => {}
+            _ => return None, // The name of a test.
+        }
+    }
+    let Some(package) = package else {
+        let said = fs::read_to_string(at.join("Cargo.toml")).ok()?;
+        let name = said.split("[package]").nth(1)?.lines().find_map(|line| line.trim().strip_prefix("name")?.trim_start().strip_prefix('='))?;
+        return Some((name.trim().trim_matches('"').into(), at.to_path_buf()));
+    };
+    let manifests = git(top, &["grep", "-l", "--untracked", "-E", &format!("^name *= *\"{}\"", package.replace(|c: char| !guard::is_word(c) && c != '-', ".")), "--", "*Cargo.toml"])?;
+    let folder = top.join(manifests.lines().next()?).parent()?.to_path_buf();
+    Some((package, folder))
+}
+
+/// The tests of a package that the changes in this copy touch, as the ends of `cargo test -p PACKAGE ...`.
+fn touched(folder: &Path, top: &Path, checkout: &Path) -> Option<Vec<String>> {
+    let main = git(checkout, &["rev-parse", "HEAD"])?;
+    let inside = format!("{}/", folder.strip_prefix(top).ok()?.to_str()?);
+    let mut files: Vec<String> = git(top, &["diff", "--name-only", "--merge-base", main.trim()])?.lines().map(String::from).collect();
+    files.extend(git(top, &["ls-files", "-o", "--exclude-standard"])?.lines().map(String::from));
+    let (mut modules, mut programs) = (Vec::new(), Vec::new());
+    let mut all: Vec<String> = Vec::new();
+    for file in files.iter().filter(|file| inside == "/" || file.starts_with(&inside)) {
+        if file.ends_with(".rs") {
+            all.push(file.clone());
+        } else if let Some(name) = Path::new(file).file_name().and_then(OsStr::to_str) {
+            // Such as a shader: who reads it by its name.
+            all.extend(git(folder, &["grep", "-l", "--full-name", "-F", name, "--", "*.rs"]).unwrap_or_default().lines().map(String::from));
+        }
+    }
+    for file in &all {
+        let file = file.strip_prefix(&inside).unwrap_or(file).trim_end_matches(".rs");
+        if let Some(rest) = file.strip_prefix("src/") {
+            let module = rest.trim_end_matches("/mod").trim_end_matches("/tests").replace('/', "::");
+            if !matches!(module.as_str(), "lib" | "main" | "mod") && !modules.contains(&module) {
+                modules.push(module);
+            }
+        } else if let Some(program) = file.strip_prefix("tests/").and_then(|rest| rest.split('/').next()).map(|name| format!("--test {name}")) {
+            if !programs.contains(&program) {
+                programs.push(program);
+            }
+        }
+    }
+    modules.truncate(NAMED);
+    programs.truncate(NAMED);
+    let inner = (!modules.is_empty()).then(|| format!("--lib -- {}", modules.join(" ")));
+    let outer = (!programs.is_empty()).then(|| programs.join(" "));
+    Some(inner.into_iter().chain(outer).collect())
+}
+
+/// Why all tests of a large package are not run in a worker's copy: the hand-in does that once.
+fn whole_tests(words: &[String], at: &Path, top: &Path, checkout: &Path) -> Option<String> {
+    let (package, folder) = whole_package(behind(words), at, top)?;
+    let count: usize = git(&folder, &["grep", "-c", "--untracked", "-E", r"#\[(tokio::)?test", "--", "*.rs"])?.lines().filter_map(|line| line.rsplit(':').next()?.parse::<usize>().ok()).sum();
+    if count < MANY {
+        return None;
+    }
+    let ends = touched(&folder, top, checkout)?;
+    let yours = if ends.is_empty() {
+        "Name the tests that show your change works.".into()
+    } else {
+        format!("What you changed, with the same words in front: {}", ends.iter().map(|end| format!("cargo test -p {package} {end}")).collect::<Vec<_>>().join("   and   "))
+    };
+    Some(format!("Not run: these are all {count} tests of `{package}`, and `agent task done` runs them once, for all of your work. {yours}"))
 }
 
 /// The words of a process and the folder it is in.
@@ -189,6 +316,9 @@ pub fn managed(command: &str, cwd: &Path, projects: &[(PathBuf, PathBuf)], helpe
                 return Some(format!("Not run: {why}"));
             }
             if slot.is_some() {
+                if let Some(why) = whole_tests(&words, &at, &top, checkout) {
+                    return Some(why);
+                }
                 copy = slot;
                 ran.push(words);
             }

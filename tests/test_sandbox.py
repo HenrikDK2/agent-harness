@@ -84,7 +84,7 @@ class Sandboxed(TaskCase):
         self.git("commit", "-qm", "first", "--allow-empty", cwd=new)
         self.does(BOX, AGENT, "task", "init", cwd=new)
         for number, when in enumerate(("before", "after"), 1):
-            self.assertIn(f"Fix it {when}", self.does(BOX, AGENT, "task", "add", f"Fix it {when}", "--new", "Box", cwd=new))
+            self.assertIn("agent task start", self.does(BOX, AGENT, "task", "add", f"Fix it {when}", "--new", "Box", cwd=new))
             self.assertIn(f"Fix it {when}", self.does(BOX, AGENT, "task", "show", str(number), cwd=new))
             self.assertNotIn("has ended", self.does(BOX, AGENT, "task"))
             self.restart()
@@ -131,7 +131,7 @@ class Sandboxed(TaskCase):
                 said = running.communicate(timeout=60)[0]
             self.assertNotIn("has ended", first.read_text(), box)
             self.assertIn("bundle", second.read_text(), f"{box}\n{said}")
-            self.assertIn("a.txt", second.read_text().split("bundle")[1], box)
+            self.assertIn("a.txt", second.read_text().rsplit("bundle")[-1], box)
             self.assertEqual((running.returncode != 0, (self.repo / "a.txt").read_text()), (True, "one\n"), f"{box}\n{said}")  # The walls held.
 
     def test_a_room_says_what_to_do_from_a_folder_of_no_project(self):

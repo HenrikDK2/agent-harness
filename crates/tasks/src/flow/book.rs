@@ -121,6 +121,45 @@ pub(super) fn joinable(repo: &Repo, task: &Value) -> bool {
     !task.is("quick") && matches!(task.str("state"), "waiting" | "running") && left(task) < MOST && !handing_in(repo, task.id())
 }
 
+/// The bundle that this one waits for: the one before it that is still to be worked on. One that only waits for the user
+/// holds up nobody.
+pub(super) fn held_by<'a>(book: &'a Value, task: &Value) -> Option<&'a Value> {
+    let after = task.int("after");
+    book.list("tasks").iter().find(|each| after > 0 && each.id() == after && !matches!(each.str("state"), "accepted" | "dropped" | "asking"))
+}
+
+/// A worker found a bundle too much and changed nothing: each open item becomes a bundle of its own, one after another, as
+/// more thought makes it no smaller. What it found goes to all of them, so that nobody reads it all again.
+pub(super) fn split(book: &mut Value, id: i64, order: &[i64], found: &str) -> Result<Vec<i64>> {
+    let task = find(book, id)?.clone();
+    let words: Vec<String> = order.iter().filter_map(|number| task.list("items").iter().find(|item| item.int("n") == *number)).map(|item| item.str("words").to_string()).collect();
+    let mut made = vec![id];
+    for wish in &words[1..] {
+        let new = new_bundle(book, &name_of(wish), std::slice::from_ref(wish), false);
+        let piece = find_mut(book, new)?;
+        for key in ["notes", "fails", "dearest", "app"] {
+            piece[key] = task[key].clone();
+        }
+        piece["after"] = made[made.len() - 1].into();
+        piece["found"] = found.into();
+        made.push(new);
+    }
+    // Whoever waited for the whole waits for its last piece.
+    let last = made[made.len() - 1];
+    for each in book.list_mut("tasks") {
+        if each.int("after") == id && !made.contains(&each.id()) {
+            each["after"] = last.into();
+        }
+    }
+    let first = find_mut(book, id)?;
+    first["name"] = name_of(&words[0]).into();
+    first["found"] = found.into();
+    first["state"] = "waiting".into();
+    first.list_mut("items").retain(|item| item.str("state") != "open" || item.int("n") == order[0]);
+    event(book, "split", json!({"task": id, "into": made}));
+    Ok(made)
+}
+
 /// The last try failed for real: the next one is a step up, or after the third the user is asked.
 pub(super) fn climb(book: &mut Value, id: i64, why: &str) -> Result<()> {
     event(book, "failed", json!({"task": id, "why": short(why, 300)}));

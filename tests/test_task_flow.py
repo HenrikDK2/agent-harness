@@ -99,6 +99,49 @@ class Flow(TaskCase):
         self.assertIn("2. (done", said)
         self.assertEqual((self.copy() / "a.txt").read_text(), "newer\n")
 
+    def test_too_much_at_once_is_taken_apart_and_not_tried_harder(self):
+        copy = self.begun("make a", "make b", "make c")
+        self.task("add", "make d", "--new", "Last", "--after", "1", who="lead")
+        self.assertIn('LATER, by itself: 2 "Last" after 1', self.task(who="lead"))
+        self.assertIn("starts when 1", self.task("start", "2", who="w9", code=1))
+        self.assertIn("--order takes each open item once", self.task("stuck", "1", "why", "--order", "7", cwd=copy, who="w1", code=1))
+        self.assertIn("one after another: 1, 3, 4", self.task("stuck", "1", "a rests on c", "--order", "3", "1", cwd=copy, who="w1"))
+        self.assertEqual([(each["name"], each["after"] if "after" in each else 0, each["fails"]) for each in self.book()["tasks"]],
+                         [("make c", 0, 0), ("Last", 4, 0), ("make a", 1, 0), ("make b", 3, 0)])
+        said = self.task(who="lead")
+        self.assertIn("Start a worker for 1", said)
+        self.assertNotIn("Start a worker for 3", said)
+        said = self.task("start", "1", who="w2")
+        self.assertIn("What it found:\na rests on c", said)
+        self.assertNotIn("make a", said)
+        self.item(3, "c.txt", "new\n", who="w2")
+        self.task("pass", "1", who="r1")
+        self.assertIn("What it found:\na rests on c", self.task("start", "3", who="w3"))
+        # One item, or work that is there already: a stronger worker, as always.
+        self.write("a.txt", "half\n", self.copy(3))
+        self.assertIn("a stronger worker goes on", self.task("stuck", "3", "no", cwd=self.copy(3), who="w3"))
+        self.assertEqual(self.one(3)["fails"], 1)
+        self.task("add", "make e", "make f", "--new", "Two", who="lead")
+        self.task("start", "5", who="w5")
+        self.write("a.txt", "half\n", self.copy(5))
+        self.assertIn("a stronger worker goes on", self.task("stuck", "5", "no", cwd=self.copy(5), who="w5"))
+        self.assertEqual(len(self.book()["tasks"]), 5)
+
+    def test_a_worker_is_given_what_each_looked_up_first(self):
+        for name, text in (("AGENTS.md", "the root's\n"), ("engine/AGENTS.md", "Layers first\n"), ("games/AGENTS.md", "No Rust\n")):
+            self.write(name, text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "rules")
+        self.task("add", "make a", "--new", "Shapes", who="lead")
+        said = self.task("start", "1", who="w1")
+        for words in ("clean and equal to main", "engine/AGENTS.md, for work in its folder", "Layers first", "No Rust"):
+            self.assertIn(words, said)
+        self.assertNotIn("the root's", said)  # Its app loads that one.
+        self.write("engine/AGENTS.md", "x" * 5000, self.copy())
+        said = self.task(cwd=self.copy(), who="w1")
+        self.assertIn("holds work already", said)
+        self.assertIn("Rules for work in their folders: engine/AGENTS.md, games/AGENTS.md", said)
+
     def test_a_failing_check_goes_back_and_then_up(self):
         self.begun("make a")
         said = self.item(1, "a.txt", "bug\n", code=1)
@@ -232,6 +275,56 @@ class Flow(TaskCase):
         self.git("init", "-q", "-b", "main", cwd=other)
         self.git("commit", "-q", "--allow-empty", "-m", "x", cwd=other)
         self.assertIn("Just do the work here", self.task(cwd=other, code=1))
+
+
+class Together(TaskCase):
+    """Work that waits for its check is checked once, all of it at once."""
+    more = 'queue = true\nagain = "sh again.sh {problems}"\n'
+
+    def setUp(self):
+        super().setUp()
+        # Each run is counted, and the first one waits until the others stand in line.
+        self.runs, hold = self.home / "runs", self.home / "hold"
+        self.write("check.sh", f'echo "$*" >> {self.runs}\nwhile [ -e {hold} ]; do sleep 0.05; done\n! grep -Hn bug -- "$@" | sed "s/^/error: /" | grep .\n')
+        self.write("again.sh", 'for each; do file=${each#error: }; file=${file%%:*}; grep -qs bug "$file" && echo "$each" || echo "ok: $each"; done\n')
+        self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 9"))
+        self.commit("checks")
+        self.hold = hold
+
+    def in_line(self, *texts):
+        """Each bundle changes a file of its own. The first is at its check while the others come to theirs. What each was told."""
+        self.new(*(f"Change {key}" for key in range(1, len(texts) + 1)))
+        for key, text in enumerate(texts, 1):
+            self.write(f"{key}.txt", text, self.begin(key, f"w{key}"))
+        self.hold.touch()
+        runs = []
+        for key in range(1, len(texts) + 1):
+            runs.append(self.background("done", str(key), "1", "did it", cwd=self.copy(key), who=f"w{key}"))
+            self.until(self.runs.exists if key == 1 else (self.repo / f".git/agent/waiting-{key}.json").exists)
+        self.hold.unlink()
+        return [run.communicate(timeout=60)[0] for run in runs]
+
+    def checks(self):
+        return [line.split() for line in self.runs.read_text().splitlines()]
+
+    def test_what_waits_is_checked_once_and_lands_without_another(self):
+        for said in self.in_line("a\n", "b\n", "c\n", "d\n"):
+            self.assertIn("Handed in", said)
+        self.assertEqual(self.checks(), [["1.txt"], ["1.txt", "2.txt", "3.txt", "4.txt"]])
+        for key, checks in ((3, 2), (1, 2), (4, 2), (2, 3)):
+            if key == 2:
+                self.write("z.txt", "mine\n")
+                self.commit("the user's")  # Nobody has checked these together yet.
+            self.assertIn("is on main", self.task("pass", str(key), who="r1"))
+            self.assertEqual(len(self.checks()), checks, key)
+        self.assertEqual([self.main(f"{key}.txt") for key in (1, 2, 3, 4)], ["a\n", "b\n", "c\n", "d\n"])
+
+    def test_only_who_broke_it_gets_it_back(self):
+        said = self.in_line("a\n", "b\n", "a bug\n", "d\n")
+        self.assertEqual(["Handed in" in each for each in said], [True, True, False, True], said)
+        self.assertIn("3.txt:1:a bug", said[2])
+        self.assertIn("Mend it", said[2])
+        self.assertEqual(len(self.checks()), 3)  # The first, all together, and the broken one by itself.
 
 
 class Again(TaskCase):

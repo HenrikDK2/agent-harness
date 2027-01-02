@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-use super::book::{branch, called, climb, find, find_mut, item_mut, items, places, who};
+use super::book::{branch, called, climb, find, find_mut, held_by, item_mut, items, places, split, who};
 use super::land::{self, Landed};
 use super::{check, ladder, Words};
 use crate::copies::{conflicts, copy_live, disk, git_ok, marked, no_link_on_the_way, prepare, save_leftovers, tidy};
@@ -25,6 +25,9 @@ pub(super) fn take(repo: &Repo, id: i64) -> Result<()> {
     let (task, fresh) = repo.change(|book| {
         let me = me(caller, book);
         let (paused, free) = (book.str("paused").to_string(), places(repo, book));
+        if let Some(before) = held_by(book, find(book, id)?).map(called) {
+            return stop(format!("Bundle {id} starts when {before} is done. Report that and stop."));
+        }
         let held: Vec<i64> = book.list("tasks").iter().filter(|task| task.id() != id && task["slot"].is_i64()).map(|task| task.int("slot")).collect();
         let task = find_mut(book, id)?;
         match task.str("state") {
@@ -107,10 +110,15 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
                 _ => {}
             }
         }
+        if task.is("found") {
+            said += &format!("\nAnother worker read the code for this before, and changed nothing. What it found:\n{}", task.str("found"));
+        }
+        said += &given(repo, &path)?;
         said += &format!(
-            "\nDo the items in the order that suits you, each to the end: changed, and tried out with the quickest build or test that shows it works.\n\
-             After each: agent task done {id} N \"WHAT CHANGED, AND HOW YOU SAW IT WORK\"   The last one runs the project's check and hands all of it in.\n\
-              Start no helpers for the work itself. Cannot do it? agent task stuck {id} \"WHY\". Only the user can decide? agent task ask {id} \"QUESTION\""
+            "\nDo the items in the order that suits you, each to the end. Write first, compile seldom: builds and tests of all workers wait in one line, so change all that belongs together, then a type check, then only the tests of what you changed.\n\
+             After each: agent task done {id} N \"WHAT CHANGED, AND HOW YOU SAW IT WORK\"   The last one runs the project's check, with all tests of what you touched, and hands all of it in.\n\
+              Start no helpers for the work itself. Large is no reason to give up: begin with the item that the others rest on. Cannot do it? agent task stuck {id} \"WHY, AND WHAT YOU FOUND\"{}. Only the user can decide? agent task ask {id} \"QUESTION\"",
+            if items(task, "open").len() > 1 { " --order N N..., the items as they should follow each other" } else { "" }
         );
     }
     said += "\nIs it something to be looked at (a model, a picture, an animation, a screen)? Its outline comes first, then the details: run `agent task art` before you begin.";
@@ -134,6 +142,37 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
     }
     caller.say(said);
     heard(repo, id)
+}
+
+/// Rules in folders of the project, up to so many characters. Beyond that only where they are.
+const RULES: usize = 4000;
+
+/// What every worker looked up first, each in several calls: the state of its copy and the rules of the project's folders.
+fn given(repo: &Repo, path: &Path) -> Result<String> {
+    let caller = repo.caller;
+    let mut said = if untouched(repo, path)? {
+        format!("\nYour copy is clean and equal to {}. ", repo.main)
+    } else {
+        format!("\nYour copy holds work already: git log --stat {}..HEAD. ", repo.main)
+    };
+    said += "No help, settings, git status or log have to be read first.";
+    let files: Vec<String> = names(caller, &["ls-files"], path)?.into_iter().filter(|name| name.ends_with("/AGENTS.md")).collect();
+    let texts: Vec<(String, String)> = files.iter().filter_map(|name| {
+        let file = path.join(name);
+        // A link is left out: it may lead anywhere.
+        std::fs::symlink_metadata(&file).is_ok_and(|found| found.is_file()).then(|| std::fs::read_to_string(&file).ok().map(|text| (name.clone(), text)))?
+    }).collect();
+    if texts.iter().map(|(_, text)| text.len()).sum::<usize>() > RULES {
+        said += &format!("\nRules for work in their folders: {}", files.join(", "));
+    } else {
+        for (name, text) in &texts {
+            said += &format!("\n--- {name}, for work in its folder; you have read it now\n{}", text.trim());
+        }
+        if !texts.is_empty() {
+            said += "\n---";
+        }
+    }
+    Ok(said)
 }
 
 fn tell_item(item: &Value) -> String {
@@ -402,9 +441,41 @@ pub(super) fn release(repo: &Repo, task: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Whether nothing was made in the copy yet: no commit that main lacks, and no edit.
+fn untouched(repo: &Repo, path: &Path) -> Result<bool> {
+    let caller = repo.caller;
+    Ok(git(caller, &["rev-list", "--max-count=1", &format!("{}..HEAD", repo.main)], path)?.is_empty() && git(caller, &["status", "--porcelain"], path)?.is_empty())
+}
+
+/// In which order the open items become bundles of their own. None where there is nothing to take apart.
+fn order_of(task: &Value, given: &[String]) -> Result<Vec<i64>> {
+    let open: Vec<i64> = items(task, "open").iter().map(|item| item.int("n")).collect();
+    if open.len() < 2 || task.is("quick") || !items(task, "done").is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut order = Vec::new();
+    for word in given.iter().flat_map(|given| given.split([',', ' '])).filter(|word| !word.is_empty()) {
+        match word.parse() {
+            Ok(number) if open.contains(&number) && !order.contains(&number) => order.push(number),
+            _ => return stop(format!("--order takes each open item once: {}", open.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))),
+        }
+    }
+    order.extend(open.iter().filter(|number| !order.contains(number)).collect::<Vec<_>>());
+    Ok(order)
+}
+
 pub(super) fn stuck(repo: &Repo, words: &Words) -> Result<()> {
     let id = words.id()?;
-    mine(repo, id)?;
+    let (task, path) = mine(repo, id)?;
+    let order = order_of(&task, &words.all("--order"))?;
+    if !order.is_empty() && untouched(repo, &path)? {
+        let made = repo.change(|book| {
+            release(repo, find_mut(book, id)?)?;
+            split(book, id, &order, words.at(1))
+        })?;
+        repo.caller.say(format!("Each item is a bundle of its own now, one after another: {}. Their workers are told what you found. Report in a few lines and stop.", made.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
+        return Ok(());
+    }
     repo.change(|book| give_up(repo, book, id, words.at(1)))?;
     repo.caller.say("Your work is kept, and a stronger worker goes on. Report in a few lines and stop.");
     Ok(())

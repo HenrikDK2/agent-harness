@@ -371,6 +371,7 @@ impl Place {
         };
         let shared = match self.name.as_str() {
             "build" => "builder",
+            "together" => "check",
             "base" | "daily" | "quick" => &self.name,
             // Only asked: held, a worker's `done` would be refused while this goes on.
             number => {
@@ -766,13 +767,13 @@ fn sweep(caller: &Caller, cache: &Path) {
     // What a sweep that was stopped left there.
     delete(&trash, &|_| false);
     let _ = fs::create_dir_all(&trash);
-    let projects: Vec<Project> = entries(cache).filter(|(name, _, is_folder)| *is_folder && name != ".trash" && name != "began").map(|(_, path, _)| project(path)).collect();
+    let projects: Vec<Project> = entries(cache).filter(|(name, _, is_folder)| *is_folder && !matches!(name.as_str(), ".trash" | "began" | "builds")).map(|(_, path, _)| project(path)).collect();
     let mut places = Vec::new();
     for (at, project) in projects.iter().enumerate() {
         for (name, path, is_folder) in entries(&project.slots) {
             let number = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
             let scratch = name.strip_prefix("scratch-").filter(|rest| number(rest)).map(String::from);
-            let copy = number(&name) || matches!(name.as_str(), "base" | "build" | "daily" | "quick");
+            let copy = number(&name) || matches!(name.as_str(), "base" | "build" | "daily" | "quick" | "together");
             if is_folder && (copy || scratch.is_some()) {
                 places.push(Place { project: at, path, scratch: scratch.is_some(), name: scratch.unwrap_or(name) });
             }
@@ -787,7 +788,7 @@ fn sweep(caller: &Caller, cache: &Path) {
     let before = read_json(&remembered).and_then(|sizes| sizes.as_object().cloned()).unwrap_or_default();
     let mut sizes = Sizes { before, after: Map::new(), seen: HashSet::new() };
     let kept: Vec<(u64, usize, PathBuf)> = projects.iter().enumerate().flat_map(|(at, project)| entries(&project.slots).map(move |(_, path, _)| (at, path))).map(|(at, path)| (sizes.of(&path), at, path)).collect();
-    let others = entries(cache).filter(|(name, _, is_folder)| !*is_folder || name == "began").map(|(_, path, _)| sizes.of(&path)).sum::<u64>();
+    let others = entries(cache).filter(|(name, _, is_folder)| !*is_folder || name == "began" || name == "builds").map(|(_, path, _)| sizes.of(&path)).sum::<u64>();
     let mut total = others + sizes.of(&temporary) + kept.iter().map(|(size, _, _)| size).sum::<u64>();
     let (disk, free) = space(caller, cache);
     // The largest that a project asks for: a small one of a trial must not empty the caches of all others.

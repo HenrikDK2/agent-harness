@@ -1,10 +1,12 @@
 """What keeps the computer usable while agents work: leftovers do not pile up, nothing leaves the limits, zombies go."""
 
+import fcntl
 import os
 from pathlib import Path
+import subprocess
 import unittest
 
-from task_case import TaskCase
+from task_case import AGENT, TaskCase
 import test_guard_room
 
 
@@ -78,19 +80,45 @@ class Scopes(Hooked):
             self.assertFalse(self.refused(command), command)
 
 
-class Memory(TaskCase):
-    def test_no_new_worker_while_programs_stand_still_for_memory(self):
-        self.write(".agent.toml", 'check = ""\nworkers = 9\n')
-        self.git("commit", "-qam", "settings")
-        self.new(*(f"Change number {key}" for key in range(1, 6)))
-        for key in range(1, 4):
-            self.begin(key, f"w{key}")
-        pressure = self.home / "memory"
-        self.env["AGENT_TEST_PRESSURE"] = str(self.home)
-        offered = lambda: "task start 4" in self.task(who="lead")
-        for full, expected in (("0.00", True), ("5.00", False)):
-            pressure.write_text(f"some avg10=9.00 avg60=9.00 avg300=1.00 total=1\nfull avg10=9.00 avg60={full} avg300=1.00 total=1\n")
-            self.assertEqual(offered(), expected, self.task(who="lead"))
+class Turns(TaskCase):
+    """Any number of agents write code. What builds or tests goes one after another, for the whole computer."""
+
+    def start(self, key, command):
+        words = [AGENT, "room", "run", str(self.repo / ".git"), "", command]
+        running = subprocess.Popen(words, cwd=self.copy(key), env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(running.stdout.close)
+        self.addCleanup(running.wait)
+        self.addCleanup(running.kill)
+        return running
+
+    def test_builds_wait_for_their_turn_and_all_else_does_not(self):
+        self.new("One", "Two")
+        for key in (1, 2):
+            copy = self.begin(key, f"w{key}")
+            self.write("bin/cargo", f"#!/bin/sh\necho {key} >> {self.home}/order\n", copy)
+            self.write("bin/run", '#!/bin/sh\nexec "$@"\n', copy)
+            for name in ("cargo", "run"):
+                (copy / "bin" / name).chmod(0o755)
+        line = self.home / "cache/agent-harness/builds"
+        line.mkdir(parents=True, exist_ok=True)
+        with open(line / "turn-1", "w") as first, open(line / "turn-2", "w") as second:
+            for turn in (first, second):
+                fcntl.flock(turn, fcntl.LOCK_EX)
+            for command in ("bin/cargo test", "bin/run bin/cargo build", "cd . && nice ../2/bin/run bin/cargo clippy"):
+                waits = self.start(2, command)
+                self.assertIn("your place in the line is kept", waits.communicate()[0], command)
+                self.assertEqual(waits.returncode, 75, command)
+            for command in ("echo cargo test", "bin/cargo run", "bin/cargo test --help", f"bin/cargo test && {AGENT} task done --help; true"):
+                self.assertEqual(self.start(1, command).wait(), 0, command)
+            (self.home / "order").unlink()
+            later = self.start(1, "bin/cargo test")
+            self.until(lambda: list(line.glob("wait-*")))
+            sooner = self.start(2, "bin/cargo test && bin/cargo build")  # It asked first, and came back.
+            self.until(lambda: len(list(line.glob("wait-*"))) == 2)
+            fcntl.flock(first, fcntl.LOCK_UN)
+            self.assertEqual((sooner.wait(), later.wait()), (0, 0))
+        self.assertEqual((self.home / "order").read_text().split(), ["2", "2", "1"])
+        self.assertEqual(list(line.glob("wait-*")), [])
 
 
 class Zombies(TaskCase):

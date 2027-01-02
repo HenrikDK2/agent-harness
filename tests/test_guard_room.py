@@ -152,7 +152,7 @@ class Guarded(TaskCase):
             hook = lambda tool, **what: self.guard({"tool_name": tool, "tool_input": what, "session_id": session, "cwd": str(copy), "permission_mode": "bypassPermissions"})
             self.assertIn(f"{own}/.git", self.added(self.claude("true", session_id=session, cwd=str(own))))
             self.assertRegex(self.added(hook("Bash", command="echo x > a.txt")), rf" room run '?{re.escape(str(foreign))}/\.git")
-            for command in ("cat a.txt", "grep one a.txt", f"cd {own} && head a.txt", f"git -C {own} reset --hard && sed -n 1p a.txt", "git push --force"):
+            for command in ("cat -n a.txt", "grep one a.txt", f"cd {own} && head a.txt", f"git -C {own} reset --hard && sed -n 1p a.txt", "git push --force"):
                 said = hook("Bash", command=command)
                 self.assertEqual((said.returncode, said.stdout), (2, ""), command)
             for top in (own, foreign):

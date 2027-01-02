@@ -23,12 +23,13 @@ pub(crate) use project::settings_go;
 mod shell;
 mod tools;
 mod waste;
+pub use waste::heavy;
 
 pub use beside::{folder as kept_folder, MARK as KEPT_MARK};
 pub use models::typed;
 pub use project::real;
 use project::{caches, parent, paused, project_of, sha1};
-use shell::raw_reader;
+use shell::{raw_reader, read_instead};
 use tools::{note_read, refuse};
 
 /// With this every name of Codex's tool that starts a helper ends; the name of its group stands before it, such as
@@ -36,6 +37,8 @@ use tools::{note_read, refuse};
 const SPAWN: &[u8] = b"spawn_agent";
 /// The longest that Claude lets a background command run: 30 minutes where nothing is said.
 const LONGEST: u64 = 7_200_000;
+/// The longest that Claude lets one in the foreground run.
+const WHOLE: u64 = 600_000;
 
 const PAUSED: &str = "Paused. End your turn.";
 
@@ -443,7 +446,13 @@ fn judge(raw: &[u8]) -> Option<i32> {
         note_read(&given);
         return (bash && !projects.is_empty()).then(|| fault(app, "TypeError"));
     };
-    let text = String::from_utf8_lossy(command);
+    let mut text = String::from_utf8_lossy(command);
+    // Only where the command is changed anyway, to run in its room.
+    let changed = if projects.is_empty() { None } else { read_instead(&text) };
+    let command = changed.as_ref().map_or(command, |new| new.as_bytes());
+    if let Some(new) = &changed {
+        text = new.as_str().into();
+    }
     if let Some(why) = raw_reader(&text) {
         return Some(deny(app, why.as_bytes()));
     }
@@ -689,6 +698,10 @@ fn waits_long(app: Provider, command: &[u8], new: &mut Value) {
     };
     if app == Provider::Claude && set < LONGEST && new.get("run_in_background").is_some_and(Value::truthy) && std::str::from_utf8(command).is_ok_and(checks) {
         new.set("timeout", Value::Int(LONGEST.to_string()));
+    }
+    // One in the foreground may have to wait for its turn first.
+    if app == Provider::Claude && set < WHOLE && !new.get("run_in_background").is_some_and(Value::truthy) && std::str::from_utf8(command).is_ok_and(heavy) {
+        new.set("timeout", Value::Int(WHOLE.to_string()));
     }
 }
 

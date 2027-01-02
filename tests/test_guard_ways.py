@@ -86,7 +86,7 @@ class Ways(TaskCase):
         for _ in range(12):
             self.assertEqual(self.bash("sh check.sh && agent read out.log"), "")  # Work, not looking around.
 
-    def test_who_has_to_read_it_is_left_alone(self):
+    def test_who_has_to_read_it_is_left_alone_and_reads_at_once(self):
         self.begun("Draw a circle")
         many = lambda who, **more: [why for number in range(14) if "far cheaper" in (why := self.guard("Read", {"file_path": f"/x/{number}"}, who=who, later=False, **more))]
         self.assertEqual((many("w1"), many("thread:delegated-task:7"), many("other", sub="a1")), ([], [], []))
@@ -94,6 +94,17 @@ class Ways(TaskCase):
         self.item(1, "a.txt", "round\n")
         self.task("review", "1", who="r1")
         self.assertEqual(many("r1"), [])
+
+        # A plain read is made the program's own, and what has to wait for its turn gets the time for it.
+        for command, runs, limit in (("cat a.txt", "agent read a.txt", None), ("git log -1; cat a.txt b.txt && ls", "git log -1; agent read a.txt b.txt && ls", None),
+                                     ("cargo test one", "cargo test one", 600_000), ("bin/run cargo check", "bin/run cargo check", 600_000)):
+            code, why, said = self.hook({"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "lead", "cwd": str(self.repo), "permission_mode": "bypassPermissions"})
+            self.assertEqual(code, 0, why)
+            new = said["hookSpecificOutput"]["updatedInput"]
+            self.assertIn(runs, new["command"])
+            self.assertEqual(new.get("timeout"), limit, command)
+        for command in ("cat -n a.txt", "cat a.txt; grep x b.txt", "cat *.txt", "head -5 a.txt"):
+            self.assertIn("instead of raw", self.bash(command), command)
 
     # ---- what costs too much
 
@@ -104,7 +115,9 @@ class Ways(TaskCase):
 
     def test_no_costly_build_and_no_whole_check_in_a_copy(self):
         copy = self.begun("Draw a circle")
-        optimized = ["cargo build --release", "cargo bench", "cmake -B out -DCMAKE_BUILD_TYPE=Release", "zig build -Doptimize=ReleaseFast", "dotnet build -c Release", f"cd {copy} && cargo run -r"]
+        for top in (self.repo, copy):
+            self.write("bin/run", "#!/bin/sh\nexec \"$@\"\n", top)
+        optimized = ["cargo build --release", "cargo bench", "bin/run cargo test --release one", "cmake -B out -DCMAKE_BUILD_TYPE=Release", "zig build -Doptimize=ReleaseFast", "dotnet build -c Release", f"cd {copy} && cargo run -r"]
         for command in optimized:
             self.assertIn("optimized build", self.bash(command, who="w1", cwd=self.repo if "cd " in command else copy), command)
             if "cd " not in command:
@@ -112,12 +125,35 @@ class Ways(TaskCase):
                 self.assertIn("optimized build", self.bash(command, sub="a1"), command)
         for command in ("sh check.sh", "sh check.sh a.txt", "cd . && nice sh check.sh a.txt | wc -l"):
             self.assertIn("whole check", self.bash(command, who="w1", cwd=copy), command)
-        for command in ("cargo build", "cargo test one_name", "cargo test", "cargo check --release", "echo 'cargo build --release'", "sh other.sh"):
+        for command in ("cargo build", "cargo test one_name", "cargo test", "bin/run cargo test one_name", "cargo check --release", "echo 'cargo build --release'", "sh other.sh"):
             self.assertEqual(self.bash(command, who="w1", cwd=copy), "", command)
         self.checked(200)
-        for command in ("cargo test", "pytest -q", "go test ./..."):
+        for command in ("cargo test", "bin/run cargo test", "pytest -q", "go test ./..."):
             self.assertIn("runs all tests, which takes about 3 min", self.bash(command, who="w1", cwd=copy), command)
         self.assertEqual(self.bash("cargo test one_name", who="w1", cwd=copy), "")
+
+    def test_of_many_tests_only_those_that_the_change_touches(self):
+        self.write("engine/Cargo.toml", '[workspace]\nmembers = ["big", "small"]\n')
+        for name, count in (("big", 120), ("small", 3)):
+            self.write(f"engine/{name}/Cargo.toml", f'[package]\nname = "{name}"\n')
+            self.write(f"engine/{name}/src/lib.rs", "mod draw;\n" + "#[test]\nfn one() {}\n" * count)
+        self.write("engine/big/src/draw/sky.rs", 'const SKY: &str = include_str!("sky.wgsl");\n')
+        self.write("engine/big/src/draw/sky.wgsl", "// sky\n")
+        self.commit("engine")
+        copy = self.begun("Draw a circle")
+        whole = ["cargo test -p big", "cargo test --manifest-path engine/Cargo.toml -p big --lib", "cargo nextest run --package=big -j 2", "cd engine/big && cargo test"]
+        for command in whole:
+            self.assertIn("Name the tests that show", self.bash(command, who="w1", cwd=copy), command)
+        self.write("engine/big/src/draw/sky.wgsl", "// blue\n", copy)
+        self.write("engine/big/src/mesh/mod.rs", "// new\n", copy)
+        self.write("engine/big/tests/looks.rs", "// new\n", copy)
+        for command in whole:
+            said = self.bash(command, who="w1", cwd=copy)
+            for word in ("all 120 tests of `big`", "cargo test -p big --lib -- ", "draw::sky", "mesh", "cargo test -p big --test looks"):
+                self.assertIn(word, said, command)
+        for command in ("cargo test -p big --lib -- draw::sky", "cargo test -p big sky", "cargo test -p big --test looks", "cargo test -p small", "cargo check -p big", "cargo test -p none", "cargo nextest run -p big -E 'test(sky)'"):
+            self.assertEqual(self.bash(command, who="w1", cwd=copy), "", command)
+        self.assertEqual(self.bash("cargo test -p big"), "")  # The lead.
 
     def test_without_agent_task_a_linked_copy_builds_quickly_and_alone(self):
         (self.repo / ".git/agent").rename(self.home / "away")
@@ -144,6 +180,36 @@ class Ways(TaskCase):
             self.assertNotIn("goes through", self.guard(tool, shape("Where is the editor?", "scout"), app), app)
         copy = self.begun("Draw a circle")
         self.assertNotIn("goes through", self.guard("Agent", {"prompt": "Look at this", "subagent_type": "general-purpose", "model": "sonnet"}, who="w1", cwd=copy))
+
+    # ---- at the start of a conversation
+
+    def test_a_new_conversation_hears_what_is_open_and_how_to_start_it(self):
+        self.left(Claude=60)
+        self.write(".t3/userdata/settings.json", json.dumps({"providerInstances": {"claudeWorker": {"driver": "claudeAgent"}}}), self.home)
+        def begins(who, source="startup", cwd=None):
+            return self.hook({"hook_event_name": "SessionStart", "source": source, "session_id": who, "cwd": str(cwd or self.repo)}, who)[2].get("hookSpecificOutput", {}).get("additionalContext", "")
+        google = lambda who: json.dumps(self.hook({"invocationNum": 0, "conversationId": who, "cwd": str(self.repo), "transcriptPath": str(self.home / "none")}, who)[2])
+        codex = lambda who, command="ls": json.dumps(self.hook({"session_id": who, "turn_id": "t", "cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": command}, "transcript_path": str(self.home / f"{who}.jsonl"), "permission_mode": "bypassPermissions"}, who)[2])
+        (self.home / "x1.jsonl").write_text("{}\n")
+        (self.home / "x2.jsonl").write_text("{}\n")
+        self.task(who="boss")
+        self.assertEqual(begins("new"), "")  # Nothing is open.
+        self.task("add", "Draw a circle that is round", "--new", "Shapes", who="boss")
+        before, said = self.book(), begins("new")
+        self.assertEqual(self.book(), before)  # Who only hears of it does not lead yet.
+        self.assertIn("Only if the user wants", said)
+        call = json.loads(next(line for line in said.splitlines() if line.strip().startswith("{")))
+        self.assertEqual((call["task"], call["target"]["providerInstanceId"], call["target"]["options"]), (f"cd {self.repo} && agent task start 1", "claudeWorker", {"effort": "medium"}))
+        self.assertNotIn("circle", said)  # The wishes are for the worker.
+        self.assertIn("Work is open", begins("new", "clear"))
+        self.assertIn("Work is open", google("g1"))
+        self.assertNotIn("Work is open", google("g1"))  # Once.
+        self.assertIn("Work is open", codex("x1"))
+        self.assertNotIn("Work is open", codex("x1"))
+        self.assertNotIn("Work is open", codex("x2", "agent task"))  # It asks by itself.
+        self.assertEqual([begins("new", "resume"), begins("thread:delegated-task:7")], ["", ""])
+        self.task("start", "1", who="w1")
+        self.assertEqual([begins("new"), begins("w1", cwd=self.copy())], ["", ""])  # Somebody is at it.
 
     # ---- after the conversation was shortened
 

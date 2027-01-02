@@ -1,4 +1,5 @@
-//! After an app shortened the conversation, the agent is told once more who it is here. What the app keeps by itself, as
+//! A new conversation is told once what is open in the project, so that it need not go looking for it. After an app
+//! shortened the conversation, the agent is told once more who it is here. What the app keeps by itself, as
 //! the rules in its own file, is not said again. Claude starts the session anew for this (`source: compact`). Codex and
 //! Google's app write an item into the transcript, which their hooks that are there already find: Codex's before a tool
 //! call, so that no other hook has to be trusted, and Google's before a call of its model.
@@ -77,7 +78,25 @@ pub(super) fn before_a_call(input: &[u8]) {
     }
     let Some(transcript) = said.get("transcript_path").and_then(Value::str).filter(|file| !file.is_empty()).map(path) else { return };
     let Some(folder) = said.get("cwd").and_then(Value::str).map(path).or_else(|| std::env::current_dir().ok()) else { return };
-    *PENDING.lock().unwrap_or_else(|held| held.into_inner()) = unanswered(&transcript, CODEX, &folder);
+    // Its first call may ask for the same.
+    let asks = memchr::memmem::find(input, b"agent task").is_some();
+    let told = unanswered(&transcript, CODEX, &folder).or_else(|| first(transcript.as_os_str().as_encoded_bytes(), &folder, asks));
+    *PENDING.lock().unwrap_or_else(|held| held.into_inner()) = told;
+}
+
+/// What a conversation hears that was not seen here before, and the note to make once it is said.
+fn first(conversation: &[u8], folder: &Path, knows: bool) -> Option<(String, PathBuf)> {
+    let notes = join(&real(&caches()), &format!("{NOTES}/begun"));
+    let note = join(&notes, &sha1(conversation).iter().map(|word| format!("{word:08x}")).collect::<String>());
+    if note.exists() {
+        return None;
+    }
+    let _ = fs::create_dir_all(&notes);
+    let text = if knows { None } else { crate::task::begin(folder) };
+    if text.is_none() {
+        let _ = fs::write(&note, "");
+    }
+    Some((text?, note))
 }
 
 fn taken() -> Option<String> {
@@ -111,8 +130,13 @@ pub(super) fn started(input: &[u8]) -> Option<i32> {
         return None;
     }
     let folder = said.get("cwd").and_then(Value::str).map(path).or_else(|| std::env::current_dir().ok())?;
-    if said.get("source").and_then(Value::str) == Some(b"compact") && said.get("agent_id").is_none() {
-        if let Some(text) = crate::task::again(&folder) {
+    if said.get("agent_id").is_none() {
+        let text = match said.get("source").and_then(Value::str) {
+            Some(b"compact") => crate::task::again(&folder),
+            Some(b"startup" | b"clear") => crate::task::begin(&folder),
+            _ => None,
+        };
+        if let Some(text) = text {
             let output = Value::object([("hookEventName", Value::text("SessionStart")), ("additionalContext", Value::text(text))]);
             println!("{}", String::from_utf8_lossy(&json::dump(&Value::object([("hookSpecificOutput", output)]), false)));
         }
@@ -126,6 +150,6 @@ pub(super) fn checkpoint(said: &Value, folder: &Path) -> Option<String> {
     if said.get("rootConversationId").and_then(Value::str).is_some_and(|root| !root.is_empty() && root != conversation) {
         return None;
     }
-    let (text, note) = unanswered(&path(said.get("transcriptPath")?.str()?), GOOGLE, folder)?;
+    let (text, note) = unanswered(&path(said.get("transcriptPath")?.str()?), GOOGLE, folder).or_else(|| first(conversation, folder, false))?;
     claim(&note).then_some(text)
 }

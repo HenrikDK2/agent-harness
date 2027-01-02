@@ -52,6 +52,11 @@ pub(crate) fn on(caller: &Caller, app: Provider) -> Option<&'static str> {
     usable(&said["providerInstances"][name], app).then_some(name)
 }
 
+/// Whether the caller runs in T3 Code, which starts agents of every app with one tool.
+pub(crate) fn in_t3(caller: &Caller) -> bool {
+    !caller.var("T3CODE_THREAD_ID").is_empty() && settings(caller).is_file()
+}
+
 /// The new entry, with all of the usual one that decides which program runs and who is signed in. None where that
 /// cannot be taken over as it is.
 fn entry(usual: &Value, app: Provider) -> Option<Value> {

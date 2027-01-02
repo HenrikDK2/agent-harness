@@ -2,7 +2,7 @@
 
 use crate::client::{self};
 use crate::sys;
-use agent_base::tmp;
+use agent_base::{tmp, turn};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -155,6 +155,22 @@ fn keep(asked: &Asked, outside: i32, walls: bool, covered: bool, screen: &Screen
     }
 }
 
+/// What a command that gave up its wait ends with: EX_TEMPFAIL.
+const LATER: i32 = 75;
+
+/// The turn of a command that builds or tests, or nothing for all others. Err: so many are ahead.
+fn own_turn(gitdir: &Path, command: &[u8]) -> Result<Option<File>, usize> {
+    let here = std::env::current_dir().unwrap_or_default();
+    if std::env::var_os(turn::HAS).is_some() || !std::str::from_utf8(command).is_ok_and(crate::guard::heavy) {
+        return Ok(None);
+    }
+    let caches = own_caches();
+    let place = temporary_of(&slots(gitdir, &caches), &here);
+    let taken = turn::take(&caches.join("agent-harness/builds"), &place.file_name().unwrap_or_default().to_string_lossy(), Some(turn::PATIENCE))?;
+    std::env::set_var(turn::HAS, "1");
+    Ok(taken)
+}
+
 fn run(args: &[Vec<u8>]) -> i32 {
     let [gitdir, agent, command] = args else {
         eprintln!("usage: agent room run GITDIR AGENT COMMAND");
@@ -169,6 +185,14 @@ fn run(args: &[Vec<u8>]) -> i32 {
     }
     // Nothing that this process starts holds the app's end of file 4.
     unsafe { libc::fcntl(4, libc::F_SETFD, libc::FD_CLOEXEC) };
+    // Before signals are held back, so that who is stopped while waiting just ends.
+    let turn = match own_turn(gitdir, command) {
+        Ok(turn) => turn,
+        Err(ahead) => {
+            eprintln!("Not run yet: {ahead} other builds or tests of this computer come first. Nothing is broken. Go on writing code, then run the same again: your place in the line is kept. Nothing left to write? Run it again now.");
+            return LATER;
+        }
+    };
     let mut asked = Asked { gitdir, agent: &String::from_utf8_lossy(agent), command, shell: shell(), own: None };
     let blocked = mask(libc::SIG_BLOCK);
     let signals = unsafe { libc::signalfd(-1, &blocked, libc::SFD_CLOEXEC) };
@@ -244,6 +268,7 @@ fn run(args: &[Vec<u8>]) -> i32 {
     }
     drop(says);
     let code = room.wait(&signals, gitdir);
+    drop(turn);
     // The keeper has ended, so what it said is all there. Nothing else holds the other end.
     let mut said = String::new();
     unsafe { libc::fcntl(leaves.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };

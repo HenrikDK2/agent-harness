@@ -14,7 +14,7 @@ use crate::sys;
 use super::*;
 
 /// Whether cloud-setup.sh set this machine up, to be thrown away. It is not the user's computer, so no worker is held back
-/// here, neither by the `workers` that was committed for that one nor by this one's memory and load.
+/// here, nor by the `workers` that was committed for that one.
 pub fn unlimited(caller: &Caller) -> bool {
     caller.home().join(".local/state/agent-harness/throwaway").exists()
 }

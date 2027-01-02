@@ -1,12 +1,14 @@
 //! The project's check on a worker's copy. Only what main does not already fail with counts, and style never does.
 
+use agent_base::turn;
 use serde_json::{json, Value};
 use std::path::Path;
 
 use crate::checks::{added, answers, bare, findings, firsts, is_style, run, Findings, CANNOT_RUN, DIED, TIMED_OUT, WORDS};
 use crate::copies::{prepare, tail};
-use crate::repo::{event, git_fine, names, quote, Config, Fields, Repo};
+use crate::repo::{event, git, git_fine, names, quote, Config, Fields, Repo};
 use crate::{stop, Result};
+use super::together;
 
 /// What main last failed with, by its commit and the files that were looked at.
 const KNOWN: &str = "main-check.json";
@@ -14,6 +16,8 @@ const KNOWN: &str = "main-check.json";
 const SHOWN: usize = 40;
 /// A failure that names no fault is known by so many of its last lines.
 const ENDING: usize = 5;
+/// Seconds. A shorter check does not wait for the builds of others.
+const LONG: f64 = 20.0;
 
 /// The names as words of a command, in as many groups as the shell can take.
 fn groups(files: &[String]) -> Vec<String> {
@@ -33,8 +37,21 @@ fn groups(files: &[String]) -> Vec<String> {
     all
 }
 
-fn whole(repo: &Repo, task: &Value, config: &Config, files: &[String], cwd: &Path, log: &str) -> Result<(i32, String)> {
+/// A check that takes long waits for its turn with the builds of this computer, and goes before them: finished work waits for it.
+fn turn(repo: &Repo) -> Result<Option<std::fs::File>> {
+    let caller = repo.caller;
+    let mut took: Vec<f64> = repo.read()?.list("events").iter().filter(|each| each.str("kind") == "check").map(|each| each.num("seconds")).collect();
+    took.sort_by(f64::total_cmp);
+    let long = took.get(took.len() / 2).is_none_or(|half| *half >= LONG);
+    if !long || caller.var_os(turn::HAS).is_some() {
+        return Ok(None);
+    }
+    Ok(repo.slots.parent().and_then(|caches| turn::take(&caches.join("builds"), "", None).ok().flatten()))
+}
+
+pub(super) fn whole(repo: &Repo, task: &Value, config: &Config, files: &[String], cwd: &Path, log: &str) -> Result<(i32, String)> {
     let (mut code, mut text) = (0, String::new());
+    let _turn = turn(repo)?;
     let words = if config.check.contains("{files}") { groups(files) } else { vec![String::new()] };
     for (at, words) in words.iter().enumerate() {
         let log = repo.home.join("logs").join(if at == 0 { format!("{log}.log") } else { format!("{log}-{at}.log") });
@@ -47,6 +64,11 @@ fn whole(repo: &Repo, task: &Value, config: &Config, files: &[String], cwd: &Pat
         })?;
     }
     Ok((code, text))
+}
+
+/// Those of these lines, without the folder in them, that fail in the copy as it is now. None: no clear answer.
+pub(super) fn again_on(repo: &Repo, task: &Value, config: &Config, lines: &[String], copy: &Path) -> Result<Option<Vec<String>>> {
+    Ok(on_main(repo, task, config, lines, copy, copy)?.map(|all| all.iter().map(|line| line.trim().to_string()).collect()))
 }
 
 /// Those of these lines that fail on main too, by the project's own `again`. None: it gives no clear answer.
@@ -71,7 +93,17 @@ pub(super) fn check(repo: &Repo, task: &Value, path: &Path, base: &str) -> Resul
     if config.check.is_empty() || files.is_empty() {
         return Ok(None);
     }
-    let _one = if config.queue { Some(repo.lock("check", "", Some(task))?) } else { None };
+    let _one = if config.queue {
+        let (id, head) = (task.id(), git(repo.caller, &["rev-parse", "HEAD"], path)?);
+        let waits = together::wait(repo, id, &head, base)?;
+        let one = repo.lock("check", "", Some(task))?;
+        if together::known(repo, id, &head) || together::check(repo, &config, task, &head, base)? {
+            return Ok(None);
+        }
+        Some((one, waits))
+    } else {
+        None
+    };
     let style = config.style.as_ref();
     let (code, text) = whole(repo, task, &config, &files, path, &format!("check-{}", task.id()))?;
     if code == 0 {

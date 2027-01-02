@@ -3,9 +3,10 @@
 
 use agent_base::models::latest;
 use agent_base::provider::{Provider, ALL};
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::repo::Fields;
+use super::book::called;
+use crate::repo::{now, Fields};
 use crate::{slim, usage, who, Caller};
 
 pub(super) struct Pick {
@@ -18,6 +19,11 @@ pub(super) struct Pick {
 fn numbers(caller: &Caller) -> Value {
     let known = usage::known(caller);
     if known.as_object().is_some_and(|known| known.values().any(|each| !each.is("off"))) { known } else { usage::left(caller) }
+}
+
+/// Whether the pick needs no provider to be asked first, which takes seconds.
+pub(super) fn knows(caller: &Caller) -> bool {
+    usage::known(caller).as_object().is_some_and(|known| known.values().any(|each| !each.is("off")))
 }
 
 fn has_room(caller: &Caller, known: &Value, app: Provider) -> bool {
@@ -50,10 +56,21 @@ pub(super) fn reviewer(caller: &Caller, task: &Value) -> Option<Pick> {
 }
 
 impl Pick {
-    pub fn said(&self, caller: &Caller) -> String {
-        let effort = if self.effort == "xhigh" { "xhigh (or its highest)" } else { self.effort };
-        let entry = slim::on(caller, self.app).filter(|_| !caller.var("T3CODE_THREAD_ID").is_empty());
-        let entry = entry.map(|entry| format!(", delegate_task on {entry}")).unwrap_or_default();
-        format!("{}, model {}, effort {effort}{entry}", self.app.name(), self.model)
+    /// How to start it. In T3 Code that is the whole call, so that nothing has to be looked up or made up for it.
+    pub fn start(&self, caller: &Caller, task: &Value, role: &str, message: &str) -> String {
+        let who = format!("{}, model {}, effort {}", self.app.name(), self.model, self.effort);
+        if !slim::in_t3(caller) {
+            let highest = if self.effort == "xhigh" { " (or its highest)" } else { "" };
+            return format!("{who}{highest}. Its message, and nothing more:\n     {message}");
+        }
+        let entry = slim::on(caller, self.app).unwrap_or(self.app.instance());
+        let call = json!({
+            "task": message,
+            "title": format!("Bundle {}", called(task)),
+            "role": role,
+            "clientRequestId": format!("{}-{}-{role}-{}", task.int("at"), task.id(), now()),
+            "target": {"providerInstanceId": entry, "model": self.model, "options": {self.app.t3_effort(): self.effort}},
+        });
+        format!("{who}, delegate_task on {entry}:\n     {call}")
     }
 }

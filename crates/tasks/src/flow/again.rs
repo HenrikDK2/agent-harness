@@ -1,4 +1,4 @@
-//! What an agent is told after its app shortened the conversation: who it is here, and what it was at.
+//! What an agent is told at the start of a conversation, and after its app shortened it: who it is here, and what is to do.
 
 use std::path::Path;
 
@@ -7,6 +7,19 @@ use crate::repo::{me, quote, short, text, Fields, Repo};
 use crate::Caller;
 
 const SHORTENED: &str = "The conversation was shortened.";
+
+/// For a new conversation of the user's in the main checkout: the open work, where nobody is at it.
+pub fn begin(folder: &Path) -> Option<String> {
+    let caller = Caller::own().ok()?.in_folder(folder).ok()?;
+    if caller.var("T3CODE_THREAD_ID").starts_with(agent_base::DELEGATED) || !caller.var("AGENT_ID").is_empty() || caller.var_os("AGENT_ROOM").is_some() {
+        return None;
+    }
+    let repo = Repo::look(&caller).ok()?;
+    if repo.worker_slot().is_some() {
+        return None;
+    }
+    super::lead::begin(&repo, &repo.read().ok()?)
+}
 
 pub fn again(folder: &Path) -> Option<String> {
     let caller = Caller::own().ok()?.in_folder(folder).ok()?;

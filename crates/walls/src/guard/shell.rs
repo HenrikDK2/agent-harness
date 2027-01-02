@@ -96,6 +96,21 @@ fn segments(command: &str) -> Vec<&str> {
     found
 }
 
+/// The command with `agent read` for each plain `cat FILE...`, which does the same: refusing it costs a call of the model.
+pub(super) fn read_instead(command: &str) -> Option<String> {
+    raw_reader(command)?;
+    let plain = |word: &str| !word.starts_with('-') && word.chars().all(|c| c.is_ascii_alphanumeric() || "_./~+@-".contains(c));
+    let mut new = command.to_string();
+    for segment in segments(command).iter().rev() {
+        let mut words = segment.split_whitespace();
+        if words.next() == Some("cat") && !segment.contains('|') && words.clone().next().is_some() && words.all(plain) {
+            let at = segment.as_ptr() as usize - command.as_ptr() as usize + segment.len() - segment.trim_start().len();
+            new.replace_range(at..at + 3, "agent read");
+        }
+    }
+    (raw_reader(&new).is_none() && new != command).then_some(new)
+}
+
 /// Why a command that reads or searches files by hand is refused, or nothing.
 pub(super) fn raw_reader(command: &str) -> Option<String> {
     let known = WORDS.iter().any(|&word| word != "git" && word != "rm" && has_word(command, word));

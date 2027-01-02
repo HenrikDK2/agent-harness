@@ -21,6 +21,7 @@ fn main() {
         read_request: daemon::read_request,
         task: task::run,
         again: task::again,
+        begin: task::begin,
     });
     sys::standard_files();
     sys::default_sigpipe();

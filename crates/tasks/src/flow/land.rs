@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 use super::book::{all_done_name, find, find_mut, items, left};
-use super::{check, worker};
+use super::{check, together, worker};
 use crate::copies::{conflicts, git_ok, hand_over};
 use crate::landing::{blobs, forward};
 use crate::repo::{decode, dirty, event, git, git_file, git_fine, names, now, text, Fields, Repo};
@@ -60,9 +60,10 @@ pub(super) fn finish(repo: &Repo, id: i64, path: &Path) -> Result<Landed> {
     if let Some(files) = bring_in_main(repo, &task, path)? {
         return Ok(Landed::Broken(worker::conflict(repo, id, &files)));
     }
+    let checked = together::as_checked(repo, &task, path)?;
     let landed = put_on_main(repo, &task, path)?;
     if let Landed::Yes(commit) = &landed {
-        over(repo, id, path, commit)?;
+        over(repo, id, path, commit, checked)?;
     }
     Ok(landed)
 }
@@ -73,7 +74,7 @@ pub(super) fn put_on_main(repo: &Repo, task: &Value, path: &Path) -> Result<Land
     for _ in 0..3 {
         let base = git(caller, &["rev-parse", &repo.main], path)?;
         let head = git(caller, &["rev-parse", "HEAD"], path)?;
-        if task["checked"] != json!([head, base]) {
+        if task["checked"] != json!([head, base]) && !together::stands(repo, task, path, &base)? {
             if let Some(why) = check::check(repo, task, path, &base)? {
                 return Ok(Landed::Broken(why));
             }
@@ -129,9 +130,9 @@ fn in_the_way(repo: &Repo, task: &Value, path: &Path, files: &[String]) -> Resul
 }
 
 /// The finished items are on main. With none left the bundle is over, and its copy is free.
-pub(super) fn over(repo: &Repo, id: i64, path: &Path, commit: &str) -> Result<()> {
+pub(super) fn over(repo: &Repo, id: i64, path: &Path, commit: &str, checked: Option<String>) -> Result<()> {
     let gone = repo.change(|book| {
-        event(book, "landed", json!({"task": id, "commit": commit}));
+        event(book, "landed", json!({"task": id, "commit": commit, "head": checked}));
         let task = find_mut(book, id)?;
         for item in task.list_mut("items") {
             if item.str("state") == "done" {

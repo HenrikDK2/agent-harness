@@ -25,7 +25,7 @@ In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, 
 2. Once, run `agent task init` in the project and commit `.agent.toml`: a cloud clone has only what is committed.
 3. Tell the agent what you want.
 
-On such a machine nothing caps the workers: not `workers`, its memory or its load. Commands run without a question each, except in plan mode and where your own rules ask.
+On such a machine nothing caps the workers: not even `workers`. Commands run without a question each, except in plan mode and where your own rules ask.
 
 Workers share the machine of the agent that leads.
 

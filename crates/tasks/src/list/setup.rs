@@ -147,7 +147,7 @@ workers = {workers}
 timeout_minutes = {timeout}
 # Folders edited straight in the main checkout, for content you watch live.
 direct = []
-# true: one check at a time, for checks that need the whole computer.
+# true: one check at a time, for checks that need the whole computer. All work that waits for one is then checked together.
 queue = false
 # The most that the harness keeps on this computer, of all projects together, in GB: copies of the code with their builds,
 # scratch folders and temporary files. Without it: a tenth of the disk, at most 100, and less while the disk is nearly full.
