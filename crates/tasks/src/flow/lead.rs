@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use super::book::{self, called, find, find_mut, handing_in, held_by, item_mut, items, joinable, left, name_of, places};
+use super::bundle;
 use super::{ladder, rooms, worker, Words};
 use crate::checks::stop_running;
 use crate::copies::disk;
@@ -11,7 +12,7 @@ use crate::{stop, Result};
 
 const HOW: &str = "You lead. Web search, research, more than 5 files to read: send scouts, one for each separate topic, at most 4, all at once. You compare, judge and write.\n\
 Scripts and small edits you do yourself: agent task quick \"WHAT\" gives you a copy to edit, and no review.\n\
-Bigger work a worker does: agent task add \"THE USER'S WORDS\"... --to ID | --new \"NAME\". Small things that belong together share a bundle: one worker reads the code once for all of them. A feature that takes hours is a bundle of its own. Would two bundles change the same files? --new \"NAME\" --after ID lets one wait for the other. Look nothing up for a worker, it reads for itself.\n\
+Bigger work a worker does: agent task add \"THE USER'S WORDS\"... The program bundles it: small wishes about the same thing share a worker, a large one has its own, and all start at once. Each wish is ONE change that can be seen working by itself: is it several systems, write each as a wish. Takes each of them hours? --large. Rests it on another bundle? --after ID. Look nothing up for a worker, it reads for itself.\n\
 The user wants to see something on their screen: agent task open \"THEIR WORDS\" -- COMMAND";
 
 /// A helper's call goes back to its own bundle.
@@ -124,7 +125,7 @@ fn open(repo: &Repo, book: &Value) -> Open {
                 let now = if handing_in(repo, id) { ", handing in" } else { "" };
                 at_work.push(format!("  {name}: {}since {}{of}{now}", if on.is_empty() { on } else { format!("{on}, ") }, ago(last.num("at"))));
             }
-            "waiting" if held_by(book, task).is_some() => later.push(format!("{name} after {}", task.int("after"))),
+            "waiting" if held_by(book, task).is_some() => later.push(format!("{name} after {}", held_by(book, task).map_or(0, Fields::id))),
             "waiting" if free == 0 => waits.push(name),
             "waiting" => {
                 free -= 1;
@@ -152,50 +153,41 @@ pub(super) fn add(repo: &Repo, words: &Words) -> Result<()> {
     if words.has("--to") && words.has("--new") {
         return stop("Either --to or --new. Nothing was added.");
     }
-    if words.has("--after") && !words.has("--new") {
-        return stop("--after goes with --new. Nothing was added.");
+    if words.has("--after") && words.has("--to") {
+        return stop("--after does not go with --to. Nothing was added.");
     }
-    let to = words.option("--to").map(|id| id.trim_start_matches('#').parse::<i64>().or_else(|_| stop(format!("'{id}' is no number of a bundle.")))).transpose()?;
-    let (id, joined) = repo.change(|book| {
+    let number = |id: &str| id.trim_start_matches('#').parse::<i64>().or_else(|_| stop(format!("'{id}' is no number of a bundle.")));
+    let to = words.option("--to").map(number).transpose()?;
+    let after = words.all("--after").iter().flat_map(|ids| ids.split([',', ' '])).filter(|id| !id.is_empty()).map(number).collect::<Result<Vec<i64>>>()?;
+    let large = words.has("--large");
+    let (said, joined) = repo.change(|book| {
         book::lead(repo, book);
-        let id = match (to, words.option("--new")) {
-            (Some(id), _) => {
-                let task = find(book, id)?;
-                if !joinable(repo, task) {
-                    return stop(format!("Bundle {} takes nothing more: it is handed in, or has {} items. Nothing was added. Instead: --new \"NAME\"", called(task), book::MOST));
-                }
-                id
-            }
-            (None, Some(name)) => {
-                let after = words.option("--after").map(|id| id.trim_start_matches('#').parse::<i64>().or_else(|_| stop(format!("'{id}' is no number of a bundle.")))).transpose()?;
-                if let Some(after) = after {
-                    find(book, after)?;
-                }
-                let id = book::new_bundle(book, &name_of(name), &[], false);
-                if let Some(after) = after {
-                    find_mut(book, id)?["after"] = after.into();
-                }
-                event(book, "added", json!({"task": id}));
-                id
-            }
-            (None, None) => {
-                let open: Vec<String> = book.list("tasks").iter().filter(|task| joinable(repo, task)).map(|task| format!("  --to {}   {} ({} items)", task.id(), task.str("name"), left(task))).collect();
-                return stop(if open.is_empty() {
-                    "Nothing was added. Name the bundle: --new \"NAME\", such as \"Character modeling\".".into()
-                } else {
-                    format!("Nothing was added. Does it belong with one of these? Else --new \"NAME\".\n{}", open.join("\n"))
-                });
-            }
-        };
-        let task = find_mut(book, id)?;
-        if left(task) + words.given.len() > book::MOST {
-            return stop(format!("That would be more than {} items in one bundle. Nothing was added. Put some in another: --new \"NAME\"", book::MOST));
+        for before in &after {
+            find(book, *before)?;
         }
-        book::add_items(task, &words.given);
-        Ok((id, task.str("state") == "running"))
+        let went = if let Some(id) = to {
+            let task = find(book, id)?;
+            if !joinable(repo, task) || !bundle::fits(task, &words.given, large) {
+                return stop(format!("Bundle {} takes no more: it is handed in, or full. Nothing was added. Leave --to out, and the program finds a place.", called(task)));
+            }
+            book::add_items(find_mut(book, id)?, &words.given);
+            vec![id; words.given.len()]
+        } else {
+            bundle::place(repo, book, &words.given, large, words.option("--new"), &after)?
+        };
+        let mut said = Vec::new();
+        let mut joined = true;
+        for (wish, id) in words.given.iter().zip(went) {
+            let task = find(book, id)?;
+            let running = task.str("state") == "running";
+            joined &= running;
+            said.push(format!("  {} -> bundle {}{}", short(wish, 60), called(task), if running { ", at work: its worker is told when it finishes its next item" } else { "" }));
+        }
+        Ok((said, joined))
     })?;
+    caller.say(format!("Added:\n{}", said.join("\n")));
     if joined {
-        caller.say(format!("Added to bundle {id}. Its worker is told when it finishes its next item: nothing to start."));
+        caller.say("There is nothing to start.");
         return Ok(());
     }
     screen(repo)

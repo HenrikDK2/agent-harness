@@ -48,15 +48,36 @@ class Flow(TaskCase):
         self.assertEqual(self.main("a.txt"), "fixed\n")
         self.assertIn("fixed a", self.git("log", "-1", "--format=%s", "main"))
 
-    def test_wishes_join_what_is_open(self):
-        self.begun("make a")
-        said = self.task("add", "make b", who="lead", code=1)
-        self.assertIn("--to 1   Shapes (1 items)", said)
-        self.assertIn("nothing to start", self.task("add", "make b", "--to", "1", who="lead"))
-        self.assertIn("2. make b", self.item(1, "a.txt", "new\n"))
-        self.assertIn("Handed in", self.item(2, "b.txt", "new\n"))
-        self.assertIn("takes nothing more", self.task("add", "make c", "--to", "1", who="lead", code=1))
-        self.assertIn("more than 10", self.task("add", *["x"] * 11, "--new", "Big", who="lead", code=1))
+    def test_wishes_find_their_bundle(self):
+        """Small ones about the same thing share one, a large one is alone, and nobody has to say which."""
+        def where(*args, **more):
+            said = self.task("add", *args, who="lead", **more)
+            return [int(line.split("-> bundle ")[1].split()[0]) for line in said.splitlines() if "-> bundle " in line]
+        long = "Replace the light buffer by a clustered one, port the sampling of tiles, keep the analytic area lights, and add an atlas for the shadows of all lamps, " * 2
+        for args, bundles in (
+            (["Hair of the characters clips"], [1]),
+            (["The character models need more hair", "Door handles are too dark"], [1, 1]),  # Little that is small shares one.
+            (["Darker door frames", "More doors"], [1, 1]),
+            (["Water is too slow"], [2]),  # Nothing in common, and there is enough in the first.
+            (["Modeling tool for characters"], [1]),
+            (["New sky", "New hair for all characters", "--large"], [3, 4]),
+            ([long, long], [5, 6]),
+            (["Waves on the water", "--after", "3", "--after", "4,5"], [7]),
+            (["Water, apart from the rest", "--new", "Mine"], [8]),
+            (["Foam", "--to", "2"], [2]),
+            (["x"] * 11 + ["--new", "Many"], [9] * 10 + [10]),
+        ):
+            self.assertEqual(where(*args), bundles, args)
+        self.assertIn("7 \"Waves on the water\" after 3", self.task(who="lead"))
+        for args, why in ((["a", "--to", "3"], "takes no more"), (["a", "--to", "1", "--after", "2"], "does not go with"), (["a", "--after", "99"], "no bundle 99"), (["a", "--after", "b"], "no number")):
+            self.assertIn(why, self.task("add", *args, who="lead", code=1))
+        self.assertEqual(len(self.book()["tasks"]), 10)
+        # One that is at work takes more, until it is handed in.
+        self.begin(2)
+        self.assertIn("There is nothing to start", self.task("add", "Water has no foam", who="lead"))
+        self.assertIn("3. Water has no foam", self.item(1, "a.txt", "new\n", key=2))
+        self.item(2, "b.txt", "new\n", key=2)
+        self.assertIn("Handed in", self.item(3, "b.txt", "newer\n", key=2))
 
     def test_only_the_failed_item_is_done_again(self):
         self.begun("make a", "make b", "make c")
@@ -100,32 +121,54 @@ class Flow(TaskCase):
         self.assertEqual((self.copy() / "a.txt").read_text(), "newer\n")
 
     def test_too_much_at_once_is_taken_apart_and_not_tried_harder(self):
-        copy = self.begun("make a", "make b", "make c")
-        self.task("add", "make d", "--new", "Last", "--after", "1", who="lead")
+        copy = self.begun("make a", "make b", "make c", "make d")
+        self.task("add", "make last", "--new", "Last", "--after", "1", who="lead")
         self.assertIn('LATER, by itself: 2 "Last" after 1', self.task(who="lead"))
         self.assertIn("starts when 1", self.task("start", "2", who="w9", code=1))
-        self.assertIn("--order takes each open item once", self.task("stuck", "1", "why", "--order", "7", cwd=copy, who="w1", code=1))
-        self.assertIn("one after another: 1, 3, 4", self.task("stuck", "1", "a rests on c", "--order", "3", "1", cwd=copy, who="w1"))
-        self.assertEqual([(each["name"], each["after"] if "after" in each else 0, each["fails"]) for each in self.book()["tasks"]],
-                         [("make c", 0, 0), ("Last", 4, 0), ("make a", 1, 0), ("make b", 3, 0)])
-        said = self.task(who="lead")
-        self.assertIn("Start a worker for 1", said)
-        self.assertNotIn("Start a worker for 3", said)
+        self.assertIn("--order takes open items", self.task("stuck", "1", "why", "--order", "7", cwd=copy, who="w1", code=1))
+        self.write("c.txt", "half\n", copy)
+        self.assertIn("its own now: 1, 3, 4, 5", self.task("stuck", "1", "a rests on c", "--order", "3", "1", cwd=copy, who="w1"))
+        self.assertEqual([(each["name"], each.get("after") or [], each["fails"]) for each in self.book()["tasks"]],
+                         [("make c", [], 0), ("Last", [1, 3, 4, 5], 0), ("make a", [1], 0), ("make b", [], 0), ("make d", [], 0)])
         said = self.task("start", "1", who="w2")
         self.assertIn("What it found:\na rests on c", said)
         self.assertNotIn("make a", said)
+        self.assertEqual((self.copy() / "c.txt").read_text(), "half\n")
         self.item(3, "c.txt", "new\n", who="w2")
         self.task("pass", "1", who="r1")
+        # One item alone that comes back with nothing: a stronger worker.
         self.assertIn("What it found:\na rests on c", self.task("start", "3", who="w3"))
-        # One item, or work that is there already: a stronger worker, as always.
-        self.write("a.txt", "half\n", self.copy(3))
         self.assertIn("a stronger worker goes on", self.task("stuck", "3", "no", cwd=self.copy(3), who="w3"))
         self.assertEqual(self.one(3)["fails"], 1)
-        self.task("add", "make e", "make f", "--new", "Two", who="lead")
-        self.task("start", "5", who="w5")
-        self.write("a.txt", "half\n", self.copy(5))
-        self.assertIn("a stronger worker goes on", self.task("stuck", "5", "no", cwd=self.copy(5), who="w5"))
-        self.assertEqual(len(self.book()["tasks"]), 5)
+
+    def test_what_is_finished_goes_on_when_its_worker_gives_up(self):
+        copy = self.begun("make a", "make b", "make c")
+        self.item(1, "a.txt", "new\n")
+        self.write("b.txt", "half\n", copy)
+        said = self.task("stuck", "1", "b is large", cwd=copy, who="w1")
+        self.assertIn("its own now: 2, 3", said)
+        self.assertIn("Handed in", said)
+        self.assertEqual([(each["state"], each["fails"], each.get("after")) for each in self.book()["tasks"]], [("review", 0, []), ("waiting", 0, [1]), ("waiting", 0, [])])
+        self.assertNotIn("make b", self.task("review", "1", who="r1"))
+        self.task("pass", "1", who="r1")
+        self.assertEqual((self.main("a.txt"), self.main("b.txt"), self.one()["state"]), ("new\n", "one\n", "accepted"))
+        # What was begun is there for the next one, on top of main.
+        self.assertIn("b is large", self.task("start", "2", who="w2"))
+        self.assertEqual([(self.copy(2) / name).read_text() for name in ("a.txt", "b.txt")], ["new\n", "half\n"])
+        # A first part lands, and the steps after it wait for it, each for the one before.
+        self.write("b.txt", "first\n", self.copy(2))
+        self.assertIn("Say which item it is", self.task("done", "2", "--rest", "b second", cwd=self.copy(2), who="w2", code=1))
+        self.assertIn("Handed in", self.task("done", "2", "1", "b first", "--rest", "b second", "b third", cwd=self.copy(2), who="w2"))
+        self.assertIn("The rest follows in bundle 4, 5", self.task("review", "2", who="r1"))
+        self.assertEqual([self.one(key)["after"] for key in (4, 5)], [[2], [4]])
+        self.task("pass", "2", who="r1")
+        self.assertIn('This is the rest of "make b"', self.task("start", "4", who="w4"))
+        # Finished work that fails the check stays with the worker, who knows it.
+        self.begin(3, "w3")
+        self.task("add", "make e", "--to", "3", who="lead")
+        self.item(1, "a.txt", "bug\n", who="w3", key=3)
+        self.assertIn("Mend it", self.task("stuck", "3", "no", cwd=self.copy(3), who="w3", code=1))
+        self.assertIn("Handed in", self.item(1, "a.txt", "good\n", who="w3", key=3))
 
     def test_a_worker_is_given_what_each_looked_up_first(self):
         for name, text in (("AGENTS.md", "the root's\n"), ("engine/AGENTS.md", "Layers first\n"), ("games/AGENTS.md", "No Rust\n")):
@@ -259,7 +302,7 @@ class Flow(TaskCase):
         self.assertEqual(self.one(3)["state"], "dropped")
         self.assertIn("nothing to start", self.task("start", "3", who="w1", code=1))
 
-    def test_an_earlier_list_is_put_aside(self):
+    def test_an_earlier_list_or_none(self):
         old = {"next": 41, "paused": "", "events": [], "tasks": [{"id": 40, "words": ["old wish"], "state": "open", "tries": []}]}
         self.write(".git/agent/tasks.json", json.dumps(old))
         said = self.task(who="lead")
@@ -268,8 +311,7 @@ class Flow(TaskCase):
         self.assertNotIn("unfinished wishes", self.task(who="lead"))
         self.task("add", "x", "--new", "X", who="lead")
         self.assertEqual(self.book()["tasks"][0]["id"], 41)
-
-    def test_a_project_that_does_not_use_it(self):
+        # And a project that does not use it at all.
         other = self.home / "other"
         other.mkdir()
         self.git("init", "-q", "-b", "main", cwd=other)

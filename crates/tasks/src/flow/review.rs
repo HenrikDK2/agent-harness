@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::book::{self, branch, called, climb, find, find_mut, handing_in, item_mut, left};
 use super::land::{self, Landed};
-use super::worker::release;
+use super::worker::{release, rest_of};
 use super::{check, ladder, Words};
 use crate::copies::git_ok;
 use crate::repo::{git, git_fine, me, quote, short, text, Fields, Repo};
@@ -27,6 +27,7 @@ pub(super) fn review(repo: &Repo, words: &Words) -> Result<()> {
     let mut said = format!("Review bundle {} in {}. The project's check passes already, so do not run it again.", called(&task), quote(&text(&path)));
     for item in task.list("items").iter().filter(|item| item.str("state") == "done") {
         said += &format!("\n  {}. {}\n     The worker: {}", item.int("n"), item.str("words"), item.str("said"));
+        said += &rest_of(item);
         for why in item.strs("why") {
             said += &format!("\n     An earlier try at it failed: {why}");
         }
@@ -36,7 +37,7 @@ pub(super) fn review(repo: &Repo, words: &Words) -> Result<()> {
     }
     said += &format!(
         "\nThe change: git -C {} diff {}..HEAD\n\
-         Read it once, and try out what matters most. Look for what does NOT work, or is missing of what the user asked. Style, names and how you would have done it fail nothing. Change nothing yourself.\n\
+         Read it once, and try out what matters most. Look for what does NOT work, or is missing of what the user asked. Something half built that runs, and belongs to no item here, is broken too. Style, names and how you would have done it fail nothing. Change nothing yourself.\n\
          Is it something to be looked at? Look at it, large shapes first. Only what is plainly wrong at a glance fails, or what the user asked for and is not there. Small differences you report, they fail nothing.\n\
          All works: agent task pass {id}\n\
          Broken or missing, with what you did and saw: agent task fail {id} N \"WHY\" [N \"WHY\"...]   All items you do not name go to {}.\n\

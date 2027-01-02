@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 use super::book::{branch, called, climb, find, find_mut, held_by, item_mut, items, places, split, who};
+use super::bundle;
 use super::land::{self, Landed};
 use super::{check, ladder, Words};
 use crate::copies::{conflicts, copy_live, disk, git_ok, marked, no_link_on_the_way, prepare, save_leftovers, tidy};
@@ -111,14 +112,14 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
             }
         }
         if task.is("found") {
-            said += &format!("\nAnother worker read the code for this before, and changed nothing. What it found:\n{}", task.str("found"));
+            said += &format!("\nAnother worker read the code for this before. What it found:\n{}", task.str("found"));
         }
         said += &given(repo, &path)?;
         said += &format!(
             "\nDo the items in the order that suits you, each to the end. Write first, compile seldom: builds and tests of all workers wait in one line, so change all that belongs together, then a type check, then only the tests of what you changed.\n\
              After each: agent task done {id} N \"WHAT CHANGED, AND HOW YOU SAW IT WORK\"   The last one runs the project's check, with all tests of what you touched, and hands all of it in.\n\
-              Start no helpers for the work itself. Large is no reason to give up: begin with the item that the others rest on. Cannot do it? agent task stuck {id} \"WHY, AND WHAT YOU FOUND\"{}. Only the user can decide? agent task ask {id} \"QUESTION\"",
-            if items(task, "open").len() > 1 { " --order N N..., the items as they should follow each other" } else { "" }
+              Start no helpers for the work itself. Large is no reason to give up. Is an item too much for one go? Finish a first part that works by itself: agent task done {id} N \"WHAT WORKS\" --rest \"THE NEXT STEP\"...   Each step gets its own worker after you. Cannot do it? agent task stuck {id} \"WHY, AND WHAT YOU FOUND\"{}. Only the user can decide? agent task ask {id} \"QUESTION\"",
+            if items(task, "open").len() > 1 { ", and only if open items rest on each other: --order N N..., the one you began first. What is finished is handed in, and each open item gets its own worker" } else { "" }
         );
     }
     said += "\nIs it something to be looked at (a model, a picture, an animation, a screen)? Its outline comes first, then the details: run `agent task art` before you begin.";
@@ -177,7 +178,13 @@ fn given(repo: &Repo, path: &Path) -> Result<String> {
 
 fn tell_item(item: &Value) -> String {
     let failed: String = item.strs("why").iter().map(|why| format!("\n     The last try at it failed: {why}")).collect();
-    format!("\n  {}. {}{failed}", item.int("n"), item.str("words"))
+    format!("\n  {}. {}{}{failed}", item.int("n"), item.str("words"), rest_of(item))
+}
+
+/// Where the other steps of an item are that was too large for one go.
+pub(super) fn rest_of(item: &Value) -> String {
+    let steps: Vec<String> = item.list("rest").iter().map(Value::to_string).collect();
+    if steps.is_empty() { String::new() } else { format!("\n     Only a first part of it belongs here. The rest follows in bundle {}", steps.join(", ")) }
 }
 
 /// What the worker has been told is not told again.
@@ -242,6 +249,10 @@ pub(super) fn done(repo: &Repo, words: &Words) -> Result<()> {
     if let (Some(number), true) = (number, what.is_empty()) {
         return stop(format!("Say what changed, and how you saw it work: agent task done {id} {number} \"WORDS\""));
     }
+    let steps = words.all("--rest");
+    if !steps.is_empty() && (number.is_none() || task.is("quick")) {
+        return stop(format!("--rest goes with the item that it is the rest of: agent task done {id} N \"WHAT WORKS\" --rest \"THE NEXT STEP\"..."));
+    }
     let live = take_live(repo, &path, &words.all("--live"))?;
     let message = if what.is_empty() { format!("Bundle {id}") } else { what.to_string() };
     commit(repo, &path, &message)?;
@@ -263,7 +274,11 @@ pub(super) fn done(repo: &Repo, words: &Words) -> Result<()> {
                 }
             }
         }
-        Ok(task.clone())
+        if let (Some(number), false) = (number, steps.is_empty()) {
+            let made = bundle::rest(book, id, number, &steps)?;
+            item_mut(find_mut(book, id)?, number)?.list_mut("rest").extend(made.into_iter().map(Value::from));
+        }
+        Ok(find(book, id)?.clone())
     })?;
     if still_open(repo, &task)? {
         return Ok(());
@@ -447,38 +462,63 @@ fn untouched(repo: &Repo, path: &Path) -> Result<bool> {
     Ok(git(caller, &["rev-list", "--max-count=1", &format!("{}..HEAD", repo.main)], path)?.is_empty() && git(caller, &["status", "--porcelain"], path)?.is_empty())
 }
 
-/// In which order the open items become bundles of their own. None where there is nothing to take apart.
-fn order_of(task: &Value, given: &[String]) -> Result<Vec<i64>> {
+/// The open items, those first that rest on each other, and how many these are.
+fn order_of(task: &Value, given: &[String]) -> Result<(Vec<i64>, usize)> {
     let open: Vec<i64> = items(task, "open").iter().map(|item| item.int("n")).collect();
-    if open.len() < 2 || task.is("quick") || !items(task, "done").is_empty() {
-        return Ok(Vec::new());
-    }
     let mut order = Vec::new();
     for word in given.iter().flat_map(|given| given.split([',', ' '])).filter(|word| !word.is_empty()) {
         match word.parse() {
             Ok(number) if open.contains(&number) && !order.contains(&number) => order.push(number),
-            _ => return stop(format!("--order takes each open item once: {}", open.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))),
+            _ => return stop(format!("--order takes open items, each once: {}", open.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))),
         }
     }
+    let chain = order.len();
     order.extend(open.iter().filter(|number| !order.contains(number)).collect::<Vec<_>>());
-    Ok(order)
+    Ok((order, chain))
 }
 
+/// Who gives up keeps what it finished: that is checked and goes on to main, and is no failure. Each open item gets a worker
+/// of its own. Only an item that was alone already, and comes back with nothing, is tried by a stronger one.
 pub(super) fn stuck(repo: &Repo, words: &Words) -> Result<()> {
     let id = words.id()?;
     let (task, path) = mine(repo, id)?;
-    let order = order_of(&task, &words.all("--order"))?;
-    if !order.is_empty() && untouched(repo, &path)? {
-        let made = repo.change(|book| {
-            release(repo, find_mut(book, id)?)?;
-            split(book, id, &order, words.at(1))
-        })?;
-        repo.caller.say(format!("Each item is a bundle of its own now, one after another: {}. Their workers are told what you found. Report in a few lines and stop.", made.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")));
+    let _held = repo.lock(&format!("finish-{}", task.text("slot")), "`done` runs for this bundle already. Wait for that one.", None)?;
+    let (open, chain) = order_of(&task, &words.all("--order"))?;
+    let finished = !items(&task, "done").is_empty();
+    if task.is("quick") || open.is_empty() || (open.len() == 1 && !finished) {
+        repo.change(|book| give_up(repo, book, id, words.at(1)))?;
+        repo.caller.say("Your work is kept, and a stronger worker goes on. Report in a few lines and stop.");
         return Ok(());
     }
-    repo.change(|book| give_up(repo, book, id, words.at(1)))?;
-    repo.caller.say("Your work is kept, and a stronger worker goes on. Report in a few lines and stop.");
-    Ok(())
+    let caller = repo.caller;
+    let numbers = |made: &[i64]| made.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+    if !finished {
+        let made = repo.change(|book| {
+            let begun = !untouched(repo, &path)?;
+            release(repo, find_mut(book, id)?)?;
+            split(book, id, &open, chain, begun, words.at(1))
+        })?;
+        caller.say(format!("Each item is a bundle of its own now: {}. Their workers are told what you found, and bundle {id} goes on from what you changed. Report in a few lines and stop.", numbers(&made)));
+        return Ok(());
+    }
+    // What is not finished goes to the first open item, and out of what is handed in.
+    let head = task.str("head");
+    tidy(caller, &path)?;
+    save_leftovers(caller, &path, &called(&task), &branch(id))?;
+    let whole = git(caller, &["rev-parse", "HEAD"], &path)?;
+    let made = repo.change(|book| {
+        let begun = whole != head;
+        let made = split(book, id, &open, chain, begun, words.at(1))?;
+        if begun {
+            git(caller, &["branch", "-f", &branch(made[0]), &whole], &path)?;
+        }
+        Ok(made)
+    })?;
+    if whole != head {
+        git(caller, &["reset", "-q", "--hard", head], &path)?;
+    }
+    caller.say(format!("Each open item is a bundle of its own now: {}. Their workers are told what you found. What you finished is handed in:", numbers(&made)));
+    hand_in(repo, id, &path)
 }
 
 pub(super) fn ask(repo: &Repo, words: &Words) -> Result<()> {

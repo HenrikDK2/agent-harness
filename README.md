@@ -15,7 +15,7 @@ Then tell any agent:
 
 > I want ...
 
-Small things it does itself, in a copy of the code. Bigger ones it puts together in bundles of up to about ten wishes: one worker does a bundle, the project's check runs, and another provider looks at it once. What is broken goes back, up to three tries with a stronger worker each time. Then it asks you.
+Small things it does itself, in a copy of the code. Bigger ones the program bundles: small wishes about the same thing together, up to about ten, and a large one alone. One worker does a bundle, the project's check runs, and another provider looks at it once. What is broken goes back, up to three tries with a stronger worker each time. Then it asks you. If a worker gives up, what it finished still goes on to main, and the rest is taken apart.
 
 In T3 Code, the first `agent task` adds a second Claude entry to T3's settings, "Claude worker", which gives workers fewer tools and so starts them with fewer tokens. It is added once: switch it off or delete it there, and it stays that way.
 

@@ -1,6 +1,7 @@
 //! `agent task`: bundles of wishes that one worker each takes, in a copy of its own, until they are on main.
 //!
 //!   book     the bundles in the list
+//!   bundle   which bundle a wish goes to
 //!   ladder   which provider, model and effort comes next
 //!   lead     adding, looking and deciding
 //!   worker   taking a bundle and handing it in
@@ -13,6 +14,7 @@
 
 mod again;
 mod book;
+mod bundle;
 mod check;
 mod ladder;
 mod land;
@@ -29,10 +31,10 @@ pub use again::{again, begin};
 
 pub const USAGE: &str = r#"agent task                            what to do now
 agent task quick "WHAT"               a small change that you make yourself: gives you a copy of the code, no review
-agent task add "WISH"... --to ID | --new "NAME" [--after ID]   bigger work, in the user's words: into an open bundle, or a new one. --after: it starts when that one is done
+agent task add "WISH"... [--large] [--after ID]   bigger work, in the user's words. The program bundles it by itself: small wishes about the same thing together, a large one alone. --large: each of these takes hours. --after: starts when that bundle is done. Only if the user wants it otherwise: --to ID | --new "NAME"
 agent task start ID                   a worker takes a bundle and gets a copy of the code
-agent task done ID N "WHAT CHANGED" [--live FILE...]   item N is finished. After the last one: check, hand in. --live: files edited in the main checkout
-agent task stuck ID "WHY" [--order N N...]   a worker gives up. The work is kept, a stronger one goes on. Too much at once, and nothing changed yet? Each item becomes a bundle of its own, in this order
+agent task done ID N "WHAT CHANGED" [--rest "STEP"...] [--live FILE...]   item N is finished. After the last one: check, hand in. --rest: a first part of it works, and each of these steps follows in a bundle of its own. --live: files edited in the main checkout
+agent task stuck ID "WHY" [--order N N...]   a worker gives up. What is finished is checked and goes to main, and each open item becomes a bundle of its own. --order: these rest on each other, in this order. Is there only one item? A stronger worker goes on
 agent task ask ID "QUESTION"          only the user can decide this. The work is kept
 agent task review ID                  what a reviewer looks at
 agent task pass ID                    all of it works: it goes to main
@@ -88,9 +90,9 @@ struct Command {
 const MANY: usize = usize::MAX;
 const COMMANDS: &[Command] = &[
     Command { name: "quick", action: lead::quick, takes: (1, 1), options: &[] },
-    Command { name: "add", action: lead::add, takes: (1, MANY), options: &["--to", "--new", "--after"] },
+    Command { name: "add", action: lead::add, takes: (1, MANY), options: &["--to", "--new", "--after", "--large!"] },
     Command { name: "start", action: worker::start, takes: (1, 1), options: &[] },
-    Command { name: "done", action: worker::done, takes: (1, 3), options: &["--live+"] },
+    Command { name: "done", action: worker::done, takes: (1, 3), options: &["--live+", "--rest+"] },
     Command { name: "stuck", action: worker::stuck, takes: (2, 2), options: &["--order+"] },
     Command { name: "ask", action: worker::ask, takes: (2, 2), options: &[] },
     Command { name: "review", action: review::review, takes: (1, 1), options: &[] },

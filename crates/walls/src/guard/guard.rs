@@ -711,7 +711,7 @@ fn checks(command: &str) -> bool {
     commands.iter().any(|words| {
         let mut said = rules::without_wrappers(words).iter().map(|word| word.1.as_deref().unwrap_or(&word.0));
         let program = said.next().unwrap_or_default().trim_matches(['\'', '"']);
-        program.rsplit('/').next() == Some("agent") && said.next() == Some("task") && matches!(said.next(), Some("done" | "pass" | "fail" | "land"))
+        program.rsplit('/').next() == Some("agent") && said.next() == Some("task") && matches!(said.next(), Some("done" | "stuck" | "pass" | "fail" | "land"))
     })
 }
 

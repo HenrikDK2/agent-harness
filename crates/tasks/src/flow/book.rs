@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::repo::{event, me, now, short, unlimited, Fields, Repo};
 use crate::{stop, Result};
 
-/// More than this many items are the next bundle.
+/// So many small wishes fill a bundle, or one large one. What is more goes to the next.
 pub(super) const MOST: usize = 10;
 /// Which form the list has.
 const FORM: i64 = 2;
@@ -121,41 +121,63 @@ pub(super) fn joinable(repo: &Repo, task: &Value) -> bool {
     !task.is("quick") && matches!(task.str("state"), "waiting" | "running") && left(task) < MOST && !handing_in(repo, task.id())
 }
 
-/// The bundle that this one waits for: the one before it that is still to be worked on. One that only waits for the user
-/// holds up nobody.
-pub(super) fn held_by<'a>(book: &'a Value, task: &Value) -> Option<&'a Value> {
-    let after = task.int("after");
-    book.list("tasks").iter().find(|each| after > 0 && each.id() == after && !matches!(each.str("state"), "accepted" | "dropped" | "asking"))
+/// Those that this one starts after.
+fn after(task: &Value) -> Vec<i64> {
+    task["after"].as_array().map_or_else(|| task["after"].as_i64().into_iter().collect(), |all| all.iter().filter_map(Value::as_i64).collect())
 }
 
-/// A worker found a bundle too much and changed nothing: each open item becomes a bundle of its own, one after another, as
-/// more thought makes it no smaller. What it found goes to all of them, so that nobody reads it all again.
-pub(super) fn split(book: &mut Value, id: i64, order: &[i64], found: &str) -> Result<Vec<i64>> {
+/// The bundle that this one waits for: one before it that is still to be worked on. One that only waits for the user
+/// holds up nobody.
+pub(super) fn held_by<'a>(book: &'a Value, task: &Value) -> Option<&'a Value> {
+    let after = after(task);
+    book.list("tasks").iter().find(|each| after.contains(&each.id()) && !matches!(each.str("state"), "accepted" | "dropped" | "asking"))
+}
+
+/// Whoever waits for this bundle waits for these too, which were a part of it.
+pub(super) fn also_after(book: &mut Value, id: i64, made: &[i64]) {
+    for each in book.list_mut("tasks") {
+        let mut all = after(each);
+        if all.contains(&id) && !made.contains(&each.id()) {
+            all.extend(made);
+            each["after"] = all.into();
+        }
+    }
+}
+
+/// A worker found a bundle too much: each open item becomes a bundle of its own, as more thought makes it no smaller. Those
+/// in `chain` follow each other, and come first in `open`. What is finished stays in this bundle. Without any the first open
+/// item does, and with `begun`, work that is not finished, the first one goes on from it. Says all that there are now.
+pub(super) fn split(book: &mut Value, id: i64, open: &[i64], chain: usize, begun: bool, found: &str) -> Result<Vec<i64>> {
     let task = find(book, id)?.clone();
-    let words: Vec<String> = order.iter().filter_map(|number| task.list("items").iter().find(|item| item.int("n") == *number)).map(|item| item.str("words").to_string()).collect();
-    let mut made = vec![id];
-    for wish in &words[1..] {
-        let new = new_bundle(book, &name_of(wish), std::slice::from_ref(wish), false);
+    let finished = !items(&task, "done").is_empty();
+    let found = if task.is("found") { format!("{found}\nAnd before that: {}", short(task.str("found"), 1500)) } else { found.to_string() };
+    let mut made = Vec::new();
+    for (at, number) in open.iter().enumerate() {
+        let Some(item) = task.list("items").iter().find(|item| item.int("n") == *number) else { continue };
+        if at == 0 && !finished {
+            let first = find_mut(book, id)?;
+            first["name"] = name_of(item.str("words")).into();
+            first["found"] = found.as_str().into();
+            first["state"] = "waiting".into();
+            made.push(id);
+            continue;
+        }
+        let before = if at > 0 && at < chain { made.last().copied() } else { (at == 0 && begun).then_some(id) };
+        let new = new_bundle(book, &name_of(item.str("words")), &[item.str("words").to_string()], false);
         let piece = find_mut(book, new)?;
         for key in ["notes", "fails", "dearest", "app"] {
             piece[key] = task[key].clone();
         }
-        piece["after"] = made[made.len() - 1].into();
-        piece["found"] = found.into();
+        for key in ["why", "large", "rest"] {
+            piece["items"][0][key] = item[key].clone();
+        }
+        piece["after"] = before.into_iter().collect::<Vec<i64>>().into();
+        piece["found"] = found.as_str().into();
         made.push(new);
     }
-    // Whoever waited for the whole waits for its last piece.
-    let last = made[made.len() - 1];
-    for each in book.list_mut("tasks") {
-        if each.int("after") == id && !made.contains(&each.id()) {
-            each["after"] = last.into();
-        }
-    }
-    let first = find_mut(book, id)?;
-    first["name"] = name_of(&words[0]).into();
-    first["found"] = found.into();
-    first["state"] = "waiting".into();
-    first.list_mut("items").retain(|item| item.str("state") != "open" || item.int("n") == order[0]);
+    let stays = if finished { None } else { open.first() };
+    find_mut(book, id)?.list_mut("items").retain(|item| item.str("state") != "open" || Some(&item.int("n")) == stays);
+    also_after(book, id, &made.iter().copied().filter(|each| *each != id).collect::<Vec<_>>());
     event(book, "split", json!({"task": id, "into": made}));
     Ok(made)
 }
