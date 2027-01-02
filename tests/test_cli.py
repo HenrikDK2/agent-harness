@@ -369,6 +369,18 @@ class AgentCliTests(unittest.TestCase):
         git("init", "-q")
         first = commit(**{".gitignore": "ignored\n", "changed": "one\n", "deleted": "here\n", "same": "same\n"})
         second = commit(changed="two\n")
+        # Each new commit tells of its reviews at the end of its message, a merge too. To quote the lines is not enough.
+        git("update-ref", "refs/remotes/origin/main", second)
+        self.assertEqual(ship.unreviewed(second), "")
+        told = "\n".join(f"Reviewed-{part}: a fresh agent, nothing left" for part in ("Suggestion", "Research", "Code"))
+        for message, good in ((f"Good\n\nWhy.\n\n{told}\nCo-Authored-By: x <x@localhost>", True), (f"Quoted\n\n{told}\n\nThat is how.", False)):
+            git("checkout", "-q", "--detach", second)
+            git("commit", "-q", "--allow-empty", "-m", message)
+            self.assertEqual(ship.unreviewed(git("rev-parse", "HEAD")), "" if good else 'Suggestion, Research, Code, for "Quoted"')
+        git("checkout", "-q", "--detach", second)
+        git("merge", "-q", "--no-ff", "-m", "Merged", git("commit-tree", f"{second}^{{tree}}", "-p", second, "-m", f"Good\n\n{told}"))
+        self.assertIn('for "Merged"', ship.unreviewed(git("rev-parse", "HEAD")))
+        git("checkout", "-q", "--detach", second)
         copy, _ = ship.checked_out(first)
         before = (copy / "same").stat().st_mtime_ns
         self.assertEqual(holds(second), copy)
@@ -395,7 +407,9 @@ class AgentCliTests(unittest.TestCase):
         sys.dont_write_bytecode = True
         loader.exec_module(ship)
 
-        def shipped(failing="", files=(), dead="", own=False):
+        reviews = {part: f"Reviewed-{part}: a fresh agent, two faults mended" for part in ("Suggestion", "Research", "Code")}
+
+        def shipped(failing="", files=(), dead="", own=False, told="\n".join(["Mend it", "", *reviews.values()])):
             steps = []
 
             def run(command, **_):
@@ -405,7 +419,7 @@ class AgentCliTests(unittest.TestCase):
             def out(*command, **_):
                 steps.append(" ".join(map(str, command)))
                 changed = own or any("flake update" in each for each in steps)  # The update changes it, if nobody had before.
-                return "a" * 40 if command[1] == "rev-parse" else " M flake.lock" if command[1] == "status" and changed else ""
+                return "a" * 40 if command[1] == "rev-parse" else told if command[1] == "log" else " M flake.lock" if command[1] == "status" and changed else ""
             ship.out = out
             ship.subprocess = type("Faked", (), {"run": staticmethod(run)})
             ship.build = lambda copy, folder, env: steps.append("build") or list(files)
@@ -420,6 +434,12 @@ class AgentCliTests(unittest.TestCase):
             said, steps = shipped(failing)
             self.assertIn("NOT shipped", said, failing)
             self.assertEqual([each for each in steps if each in ("release", "swap") or "push" in each or "flake" in each], [], failing)
+        for part in reviews:  # Nothing is even built that was not reviewed, all three ways.
+            for instead in ("", f"Reviewed-{part}: yes"):
+                # Also where a later commit was reviewed.
+                said, steps = shipped(told="\0".join("\n".join(["Mend it", "", *each.values()]) for each in (reviews, {**reviews, part: instead})))
+                self.assertIn(f"no review of: {part}, for \"Mend it\".", said)
+                self.assertNotIn("sh tests/build", steps)
         program = self.dir / "agent-x86_64-linux"
         program.write_bytes(b"panicked at " + os.fsencode(Path.home()) + b"/.cargo/registry/src/lib.rs")
         said, steps = shipped(files=[program])

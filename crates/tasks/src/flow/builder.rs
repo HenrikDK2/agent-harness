@@ -35,8 +35,6 @@ const SIDE: usize = 4;
 /// Seconds: what is expected to take no longer goes past a round that runs longer than the other.
 const SHORT: f64 = 120.0;
 const SLOW: f64 = 30.0;
-/// Seconds that a measurement lets all others go first. Then nothing new begins until it had its time.
-const PATIENT: f64 = 600.0;
 /// Seconds after which the builder of another project, where one waits, has its turn.
 const SHARED: u64 = 600;
 /// Seconds that a command is expected to take that never ran.
@@ -329,7 +327,6 @@ fn start(repo: &Repo) -> Result<bool> {
 struct Round {
     child: Child,
     ids: Vec<String>,
-    alone: bool,
     long: bool,
     began: Instant,
 }
@@ -394,19 +391,15 @@ pub(super) fn run(repo: &Repo, _: &Words) -> Result<()> {
             }
             continue;
         }
-        // A measurement has the builder for itself: no check and no other build of it runs meanwhile.
-        let overdue = all.iter().any(|ask| ask.is("alone") && now() - ask.num("at") > PATIENT);
-        if !overdue && rounds.iter().all(|round| !round.alone) {
-            for ask in all.iter().filter(|ask| ask.str("kind") == "job") {
-                jobs.extend(begin(repo, ask, &["__job"])?.map(|child| (child, ask.str("id").to_string())));
-            }
+        for ask in all.iter().filter(|ask| ask.str("kind") == "job") {
+            jobs.extend(begin(repo, ask, &["__job"])?.map(|child| (child, ask.str("id").to_string())));
         }
-        if let Some((chosen, long)) = next(repo, &all, &rounds, !jobs.is_empty(), overdue) {
+        if let Some((chosen, long)) = next(repo, &all, &rounds) {
             let ids: Vec<String> = chosen.iter().filter_map(|ask| again(repo, ask).ok()?.then(|| ask.str("id").to_string())).collect();
             if !ids.is_empty() {
                 let words: Vec<&str> = ["__round"].into_iter().chain(ids.iter().map(String::as_str)).collect();
                 let child = part(repo, Vec::new(), &words).env(turn::HAS, "1").spawn()?;
-                rounds.push(Round { child, alone: chosen[0].is("alone"), long, ids, began: Instant::now() });
+                rounds.push(Round { child, long, ids, began: Instant::now() });
             }
         }
         poll(&[signal_fd()], TICK);
@@ -490,16 +483,10 @@ fn begin(repo: &Repo, ask: &Value, words: &[&str]) -> Result<Option<Child>> {
 }
 
 /// What goes next, and whether that takes long: short before long, while who waits moves up. None: nothing can now.
-fn next<'a>(repo: &Repo, all: &'a [Value], rounds: &[Round], jobs: bool, overdue: bool) -> Option<(Vec<&'a Value>, bool)> {
-    let (alone, mut tries): (Vec<&Value>, Vec<&Value>) = all.iter().filter(|ask| ask.str("kind") == "try").partition(|ask| ask.is("alone"));
-    let checks = jobs || !repo.is_free("check");
-    // What is short goes on while the last check before a measurement ends: nobody waits for that.
-    if overdue && !checks || tries.is_empty() {
-        let idle = rounds.is_empty() && !checks;
-        return alone.first().filter(|_| idle).map(|one| (vec![*one], true));
-    }
+fn next<'a>(repo: &Repo, all: &'a [Value], rounds: &[Round]) -> Option<(Vec<&'a Value>, bool)> {
+    let mut tries: Vec<&Value> = all.iter().filter(|ask| ask.str("kind") == "try").collect();
     // A check has a copy of its own, or waits for the next one that is free.
-    if rounds.iter().any(|round| round.alone) || rounds.len() + usize::from(!repo.is_free("check")) >= PLACES.len() {
+    if rounds.len() + usize::from(!repo.is_free("check")) >= PLACES.len() {
         return None;
     }
     let took = took(repo);
@@ -511,18 +498,17 @@ fn next<'a>(repo: &Repo, all: &'a [Value], rounds: &[Round], jobs: bool, overdue
         }
         tries.retain(|ask| long(ask) <= SHORT);
     }
-    if overdue {
-        tries.retain(|ask| long(ask) <= SHORT);
-    }
     let moment = now();
     tries.sort_by(|a, b| (long(a) - moment + a.num("at")).total_cmp(&(long(b) - moment + b.num("at"))));
     let first = *tries.first()?;
-    // One with which the builder was ended goes by itself, so that no other suffers from it.
-    if first.int("tries") > 0 {
+    // One with which the builder was ended goes by itself, so that no other suffers from it, and one that wants no changes of
+    // others too. Checks and another round go on beside it: nothing waits for a measurement.
+    let by_itself = |ask: &Value| ask.int("tries") > 0 || ask.is("alone");
+    if by_itself(first) {
         return Some((vec![first], long(first) > SHORT));
     }
     let mut chosen: Vec<&Value> = Vec::new();
-    for ask in tries.into_iter().filter(|ask| ask.int("tries") == 0) {
+    for ask in tries.into_iter().filter(|ask| !by_itself(ask)) {
         // Of one worker only one state of its copy at a time.
         let other = chosen.iter().any(|one| one.str("slot") == ask.str("slot") && one.str("tree") != ask.str("tree"));
         if chosen.len() < MOST && !other {
@@ -654,13 +640,13 @@ fn together(repo: &Repo, copy: &Path, asks: Vec<Value>) -> Result<Vec<Vec<Value>
     wanted.sort_by(|a, b| long(a).total_cmp(&long(b)));
     let single = joined.len() == 1;
     let mut broken: Vec<(Vec<&Value>, String)> = Vec::new();
-    run_all(repo, copy, &wanted, |one, code, said, seconds| {
+    run_all(repo, copy, &wanted, |one, code, said, [seconds, busy]| {
         if code == 0 {
             note_time(repo, one.asks[0].str("command"), seconds)?;
         }
         if code == 0 || single || all_known(repo, &said, copy)? {
             for ask in &one.asks {
-                answer(repo, ask, copy, code, &said, seconds, joined.len() - 1)?;
+                answer(repo, ask, copy, code, &said, [seconds, busy], joined.len() - 1)?;
             }
         } else {
             broken.push((one.asks.clone(), said));
@@ -698,7 +684,7 @@ fn live(repo: &Repo, copy: &Path) -> Result<()> {
 
 /// Runs each in turn, the shortest first. The first one compiles for all. What cargo runs can then go side by side, as cargo
 /// itself lets only one at a time compile.
-fn run_all<'a>(repo: &Repo, copy: &Path, wanted: &[Wanted<'a>], mut then: impl FnMut(&Wanted<'a>, i32, String, f64) -> Result<()>) -> Result<()> {
+fn run_all<'a>(repo: &Repo, copy: &Path, wanted: &[Wanted<'a>], mut then: impl FnMut(&Wanted<'a>, i32, String, [f64; 2]) -> Result<()>) -> Result<()> {
     let side = if wanted.iter().all(|one| one.asks[0].str("command").contains("cargo")) { SIDE } else { 1 };
     let mut running: Vec<(usize, String, Child)> = Vec::new();
     let (mut at, mut over) = (0, 0);
@@ -738,7 +724,7 @@ fn run_all<'a>(repo: &Repo, copy: &Path, wanted: &[Wanted<'a>], mut then: impl F
                 if run.is("made") {
                     said = swap(&said, Path::new(run.str("made")), Path::new("$TMPDIR"));
                 }
-                then(&wanted[which], run.int("code") as i32, said, run.num("seconds"))?;
+                then(&wanted[which], run.int("code") as i32, said, [run.num("seconds"), run.num("busy")])?;
             }
             running = still;
         }
@@ -768,7 +754,7 @@ pub(super) fn one(repo: &Repo, words: &Words) -> Result<()> {
     let folder = Some(copy.join(ask.str("folder"))).filter(|folder| folder.is_dir()).unwrap_or(copy);
     let log = repo.home.join("logs").join(format!("build-{id}.log"));
     let (code, _, seconds) = run_one(repo.caller, &command, &folder, repo.config().timeout_minutes as f64, &log, TRY, None)?;
-    let mut run = json!({"code": code, "seconds": seconds});
+    let mut run = json!({"code": code, "seconds": seconds, "busy": busy()});
     if scratches.len() > 1 {
         run["made"] = text(scratch).into();
         for to in &scratches {
@@ -777,6 +763,13 @@ pub(super) fn one(repo: &Repo, words: &Words) -> Result<()> {
         crate::copies::remove(scratch);
     }
     write(&file(repo, id, "run"), &run.to_string())
+}
+
+/// Seconds of processor time that all it ran has used, without what a daemon did for it, such as a build cache that compiles. Others' work alters that far less than how long it took.
+fn busy() -> f64 {
+    let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut used) };
+    [used.ru_utime, used.ru_stime].iter().map(|time| time.tv_sec as f64 + time.tv_usec as f64 / 1e6).sum()
 }
 
 /// The same words, with one folder's name for the other's.
@@ -894,7 +887,7 @@ fn cut(said: &str) -> String {
     format!("{}{}\n{}{}", gap(first), lines[first..head].join("\n"), gap(last - head), lines[last..].join("\n"))
 }
 
-fn answer(repo: &Repo, ask: &Value, copy: &Path, code: i32, said: &str, seconds: f64, others: usize) -> Result<()> {
+fn answer(repo: &Repo, ask: &Value, copy: &Path, code: i32, said: &str, [seconds, busy]: [f64; 2], others: usize) -> Result<()> {
     let id = ask.str("id");
     if !is_asked(repo, ask) {
         return Ok(()); // Taken back meanwhile.
@@ -905,6 +898,9 @@ fn answer(repo: &Repo, ask: &Value, copy: &Path, code: i32, said: &str, seconds:
     let kept = tmp::make(Path::new(ask.str("scratch"))) && fs::write(&whole, &said).is_ok();
     let mut shown = cut(&said);
     shown += &format!("\n[{}, {seconds:.0} s{}{}]", if code == 0 { "passed".into() } else { format!("failed: code {code}") }, if others > 0 { format!(", built together with the changes of {others} more: does yours need one of theirs, then it fails at the end without it") } else { String::new() }, if kept { format!(". All of it: {}", text(&whole)) } else { String::new() });
+    if ask.is("alone") {
+        shown += &format!("\n[{busy:.1} s of processor time, without what a build cache or a daemon did for it. Others may have run beside it, which makes the time above longer]");
+    }
     if code != 0 {
         let faults = known::Main::read(repo, &git(repo.caller, &["rev-parse", &repo.main], copy)?)?.faults();
         let found = findings(&said, &own, repo.config().style.as_ref());

@@ -91,11 +91,13 @@ pub(super) fn check(repo: &Repo, config: &Config, task: &Value, head: &str, base
     if !config.queue || alone(&mine) {
         return Ok(Verdict::Alone);
     }
+    // What the user holds back lands who knows when.
+    let held: Vec<i64> = repo.read()?.list("tasks").iter().filter(|one| one.is("held")).map(|one| one.id()).collect();
     let mut others = Vec::new();
     for entry in std::fs::read_dir(&repo.home)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(id) = name.strip_prefix("waiting-").and_then(|rest| rest.strip_suffix(".json")?.parse::<i64>().ok()) else { continue };
-        if id == task.id() || repo.is_free(&format!("waiting-{id}")) {
+        if id == task.id() || held.contains(&id) || repo.is_free(&format!("waiting-{id}")) {
             continue;
         }
         let Some(one) = std::fs::read(entry.path()).ok().and_then(|said| serde_json::from_slice::<Value>(&said).ok()) else { continue };
@@ -106,10 +108,12 @@ pub(super) fn check(repo: &Repo, config: &Config, task: &Value, head: &str, base
     }
     others.sort_by_key(|part| part[0].as_i64());
     // What passed and waits for its review comes along, as both will be on main: then neither is checked again to land.
-    for one in repo.read()?.list("tasks").iter().filter(|one| one.str("state") == "review" && one.id() != task.id()) {
+    // Not what has to be looked at alone.
+    for one in repo.read()?.list("tasks").iter().filter(|one| one.str("state") == "review" && !one.is("held") && one.id() != task.id()) {
         let (Some(head), Some(from)) = (one["checked"][0].as_str(), one["checked"][1].as_str()) else { continue };
-        if git_ok(caller, &["merge-base", "--is-ancestor", from, base], &repo.home)? {
-            others.push(json!([one.id(), head]));
+        let part = json!([one.id(), head]);
+        if !alone(&part) && git_ok(caller, &["merge-base", "--is-ancestor", from, base], &repo.home)? {
+            others.push(part);
         }
     }
     if others.is_empty() {

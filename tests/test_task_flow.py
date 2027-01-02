@@ -1,6 +1,7 @@
 """The whole way of a wish: added, worked on, checked, reviewed, on main. And what happens when a step fails."""
 
 import json
+import re
 import unittest
 
 from task_case import TaskCase
@@ -386,6 +387,28 @@ class Together(TaskCase):
         self.assertIn("3.txt:1:a bug", said[2])
         self.assertIn("Mend it", said[2])
         self.assertEqual(len(self.checks()), 2)  # The first, and all together: of that the project tells whose fault it is.
+        # What the user holds back is not checked along with what goes on.
+        self.task("pause", "only one", who="lead")
+        self.task("resume", "--only", "3", who="lead")
+        self.write("3.txt", "mended\n", self.begin(3, "w3b"))
+        self.assertIn("Handed in", self.task("done", "3", "1", "mended", cwd=self.copy(3), who="w3b"))
+        self.assertEqual(self.checks()[-1], ["3.txt"])
+        # Nor is it while it stands in line itself, nor what has to be looked at alone.
+        self.task("resume", who="lead")
+        file = self.repo / ".git/agent/together.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), "alone": [[1, self.one(1)["checked"][0]]]}))
+        self.new("Change 5", "Change 6", "Change 7")
+        self.hold.touch()
+        before, runs = len(self.checks()), []
+        for key in (5, 6, 7):
+            self.write(f"{key}.txt", "fine\n", self.begin(key, f"w{key}"))
+            runs.append(self.background("done", str(key), "1", "did it", cwd=self.copy(key), who=f"w{key}"))
+            self.until((lambda: len(self.checks()) > before) if key == 5 else (self.repo / f".git/agent/waiting-{key}.json").exists)
+        self.task("resume", "--only", "1", "2", "3", "4", "5", "6", who="lead")
+        self.hold.unlink()
+        for run in runs:
+            self.assertIn("Handed in", run.communicate(timeout=60)[0])
+        self.assertEqual(self.checks()[before:before + 2], [[f"{key}.txt" for key in keys] for keys in ((2, 3, 4, 5), (2, 3, 4, 5, 6))])
 
 
 class Again(TaskCase):
@@ -411,6 +434,7 @@ class Builder(TaskCase):
     def setUp(self):
         super().setUp()
         self.runs, self.hold = self.home / "runs", self.home / "hold"
+        self.write("check.sh", f'echo check >> {self.runs}\nwhile [ -e {self.hold} ]; do sleep 0.05; done\n')
         self.write("try.sh", f'echo "$*" >> {self.runs}\nwhile [ -e {self.hold} ]; do sleep 0.05; done\necho made > $TMPDIR/made.txt\n! grep -Hn bug *.txt content/* | sed "s/^/error: /" | grep .\n')
         self.write(".agent.toml", (self.repo / ".agent.toml").read_text().replace("workers = 2", "workers = 9"))
         self.commit("tries")
@@ -455,10 +479,19 @@ class Builder(TaskCase):
         self.assertIn(f"{self.copy(3)}/3.txt" if str(self.copy(3)) in said[2] else "3.txt:1:a bug", said[2])
         self.assertNotIn("bug", said[1] + said[3])
         runs = self.begun_runs()[before:]
-        self.assertEqual(runs[0], "", runs)
-        self.assertEqual(runs[-1], "alone", runs)  # A measurement lets the others go first.
+        self.assertEqual(runs.count("alone"), 1, runs)  # It passed with the faulty change there: that one was not in its copy.
         self.assertLessEqual(len(runs), 5, runs)
         self.assertTrue(scratch(2) and scratch(4), "what it wrote is there for all who asked")
+        # A measurement waits for no check, and holds none up.
+        self.hold.touch()
+        check = self.background("done", "1", "1", "did it", cwd=self.copy(1), who="w1")
+        self.until(lambda: self.begun_runs()[-1] == "check")
+        said = self.ask(2, "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; sleep 1", "--alone").communicate(timeout=60)[0]
+        busy, took = float(re.search(r"\[([\d.]+) s of processor time", said)[1]), float(re.search(r"\[passed, (\d+) s", said)[1])
+        self.assertTrue(0 < busy < took + 1, said)
+        self.assertIsNone(check.poll())
+        self.hold.unlink()
+        self.assertIn("Handed in", check.communicate(timeout=60)[0])
 
     def test_an_answer_waits_for_who_was_stopped_and_nobody_hangs(self):
         self.hold.touch()

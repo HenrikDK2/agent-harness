@@ -135,7 +135,7 @@ pub(super) fn tell_work(repo: &Repo, task: &Value) -> Result<()> {
             said += "\nThe scratch files of the worker before you are in $TMPDIR.";
         }
         said += &format!(
-            "\nDo the items in the order that suits you, each to the end. One builder compiles and tests for all workers, with everybody's changes at once, and tells you only of your own errors: agent task build \"COMMAND\"   It takes your copy as it is at that moment, so start it in the background and go on writing. Was it stopped, or did it take too long? Run the same again, and you get the answer. Ask for a type check, then only for the tests of what you changed. What a command writes for you goes to $TMPDIR. For a picture or a measurement of speed, which the changes of others would alter: --alone. Never build or test in the copy itself.\n\
+            "\nDo the items in the order that suits you, each to the end. One builder compiles and tests for all workers, with everybody's changes at once, and tells you only of your own errors: agent task build \"COMMAND\"   It takes your copy as it is at that moment, so start it in the background and go on writing. Was it stopped, or did it take too long? Run the same again, and you get the answer. Ask for a type check, then only for the tests of what you changed. What a command writes for you goes to $TMPDIR. For a picture or a measurement of speed, which the changes of others would alter: --alone. Other work still runs beside it, so for a program or a test go by the processor time that it tells. How long a build takes that does not tell, as a build cache or a daemon may do the work: let one command build old and new by turns, and compare. Never build or test in the copy itself.\n\
              Scratch files go into $TMPDIR, never straight into /tmp, which is emptied when the computer starts. It is gone when the bundle is over.\n\
              After each: agent task done {id} N \"WHAT CHANGED, AND HOW YOU SAW IT WORK\"   The last one runs the project's check, with all tests of what you touched, and hands all of it in.\n\
               Start no helpers for the work itself. Large is no reason to give up. Is an item too much for one go? Finish a first part that works by itself: agent task done {id} N \"WHAT WORKS\" --rest \"THE NEXT STEP\"...   Each step gets its own worker after you. Cannot do it? agent task stuck {id} \"WHY, AND WHAT YOU FOUND\"{}. Only the user can decide? agent task ask {id} \"QUESTION\"",
@@ -446,7 +446,10 @@ pub(super) fn hand_in(repo: &Repo, id: i64) -> Result<()> {
         return stop(conflict(repo, id, &files));
     }
     let base = git(caller, &["rev-parse", &repo.main], path)?;
-    if let Some(why) = check::check(repo, &task, path, &base)? {
+    // Held until this is in review, so that the next check takes it along.
+    let (broken, checks) = check::check_held(repo, &task, path, &base)?;
+    if let Some(why) = broken {
+        drop(checks);
         return check_failed(repo, id, &why);
     }
     let head = git(caller, &["rev-parse", "HEAD"], path)?;
@@ -461,6 +464,7 @@ pub(super) fn hand_in(repo: &Repo, id: i64) -> Result<()> {
         event(book, "handed in", json!({"task": id}));
         Ok(())
     })?;
+    drop(checks);
     caller.say(HANDED_IN);
     Ok(())
 }

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -240,11 +241,24 @@ def builds_program(config):
     return any("agent-harness" in text and "/package.nix" in text for text in (each.read_text(errors="replace") for each in config.rglob("*.nix")))
 
 
+def unreviewed(sha):
+    """Which of the three reviews a new commit, also a merge, does not tell of at the end of its message. The user's word: nothing goes live without them."""
+    for message in filter(str.strip, out("git", "log", "--format=%s%n%(trailers:only,unfold)%x00", f"origin/main..{sha}", cwd=ROOT).split("\0")):
+        told = dict(re.findall(r"^Reviewed-(\w+): (.{20,})$", message, re.M))
+        if missing := [part for part in ("Suggestion", "Research", "Code") if part not in told]:
+            return f"{', '.join(missing)}, for \"{message.strip().splitlines()[0]}\""
+    return ""
+
+
 def main(config):
     sha = out("git", "rev-parse", "HEAD")
     out("git", "fetch", "origin", "main")
     if subprocess.run(["git", "merge-base", "--is-ancestor", "origin/main", sha], cwd=ROOT).returncode:
         return f"NOT shipped, main has commits that {sha[:7]} lacks: merge it first"
+    if missing := unreviewed(sha):
+        return (f"NOT shipped, no review of: {missing}. A fresh agent that did none of the work looks super critically at each: is the suggestion the right one, "
+                "does the research hold, does the code do it. Mend what it finds and let it look again. Then the message of each new commit says for each, in a line of its own at its end: "
+                "Reviewed-Suggestion: WHO, AND WHAT CAME OF IT (the same for Research and Code)")
     with tempfile.TemporaryDirectory(prefix="ship-") as folder:
         with kept_folder():
             copy, env = checked_out(sha)

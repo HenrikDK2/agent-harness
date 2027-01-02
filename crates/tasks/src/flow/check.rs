@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::checks::{added, answers, bare, findings, firsts, is_style, run, Answers, Findings, CANNOT_RUN, DIED, TIMED_OUT, WORDS};
 use crate::copies::{prepare, tail};
-use crate::repo::{event, git, git_fine, names, now, quote, Config, Fields, Repo};
+use crate::repo::{event, git, git_fine, names, now, quote, Config, Fields, Lock, Repo};
 use crate::{stop, Result};
 use super::builder;
 use super::known::{self, Main};
@@ -219,25 +219,30 @@ fn whole_main(repo: &Repo, task: &Value, config: &Config, ran: &Ran, main: &mut 
 
 /// Nothing when the work in this copy, which holds all of `base`, breaks nothing. Else what it breaks. Only the builder runs this.
 pub(super) fn check(repo: &Repo, task: &Value, path: &Path, base: &str) -> Result<Option<String>> {
+    Ok(check_held(repo, task, path, base)?.0)
+}
+
+/// The same, with the turn to check, if it took one: no other check begins until the caller has noted down what came of it.
+pub(super) fn check_held(repo: &Repo, task: &Value, path: &Path, base: &str) -> Result<(Option<String>, Option<Lock>)> {
     let config = repo.config().clone();
     let files = names(repo.caller, &["diff", "--name-only", base, "HEAD"], path)?;
     if config.check.is_empty() || files.is_empty() {
-        return Ok(None);
+        return Ok((None, None));
     }
     let head = git(repo.caller, &["rev-parse", "HEAD"], path)?;
     // What passed is known also after the builder itself was stopped.
     if together::known(repo, task.id(), &head) {
-        return Ok(None);
+        return Ok((None, None));
     }
     // One at a time, in the builder's copy, which has compiled nearly all of it already. Never in the worker's own copy: that
     // one may be written in meanwhile, and only what is committed goes to main.
     let _waits = if config.queue { Some(together::wait(repo, task.id(), &head, base)?) } else { None };
-    let _one = repo.lock("check", "", Some(task))?;
+    let one = Some(repo.lock("check", "", Some(task))?);
     let (warm, _place) = builder::place(repo)?;
     let at = warm.as_path();
     match together::check(repo, &config, task, &head, base, at)? {
-        Verdict::Passed => return Ok(None),
-        Verdict::Broken(why) => return Ok(Some(why)),
+        Verdict::Passed => return Ok((None, one)),
+        Verdict::Broken(why) => return Ok((Some(why), one)),
         Verdict::Alone => {}
     }
     prepare(repo, at, &head, false)?;
@@ -247,13 +252,13 @@ pub(super) fn check(repo: &Repo, task: &Value, path: &Path, base: &str) -> Resul
     let Some(why) = why.map(|why| why.replace(&*at.to_string_lossy(), &path.to_string_lossy())) else {
         mended(repo, &config, &text, at, &head, base, &files)?;
         together::passed(repo, base, vec![part])?;
-        return Ok(None);
+        return Ok((None, one));
     };
     // Kept until the worker has it, also when the builder is stopped before that.
     if code != TIMED_OUT && !CANNOT_RUN.contains(&code) {
         together::broke(repo, vec![(part, why.clone())])?;
     }
-    Ok(Some(why))
+    Ok((Some(why), one))
 }
 
 /// What main fails with and this work no longer does is remembered too: whoever brings it back has broken it.

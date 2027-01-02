@@ -58,6 +58,8 @@ agent usage off Codex  # an app does not work, or is not to be used: leave it ou
 
 ## Making a change live
 
+Nothing goes live without a super critical review, by a fresh agent that did none of the work, of three things: the suggestion (before it is built), the research behind it, and the code. What it finds is mended and looked at again. Each new commit tells of them, a line for each, or `tests/ship` refuses it: `Reviewed-Suggestion: WHO, AND WHAT CAME OF IT`, `Reviewed-Research: ...`, `Reviewed-Code: ...`. This holds for this project only.
+
 After committing, run `tests/ship` and let it run in the background. It tests the last commit, pushes it to GitHub and updates this computer.
 If a test fails, nothing changes. If the new version does not work once it is live here, the old one comes back.
 
