@@ -12,19 +12,24 @@ use crate::{slim, usage, who, Caller};
 
 pub(super) struct Pick {
     pub app: Provider,
-    model: String,
-    effort: &'static str,
+    pub model: String,
+    pub effort: &'static str,
 }
 
-/// What each provider has left. It asks them only when nothing is known.
+/// What each provider has left. It asks them only when by what is known nobody has room.
 fn numbers(caller: &Caller) -> Value {
     let known = usage::known(caller);
-    if known.as_object().is_some_and(|known| known.values().any(|each| !each.is("off"))) { known } else { usage::left(caller) }
+    if usage::room(caller, &known) { known } else { usage::left(caller) }
+}
+
+/// Where no provider has anything left: who has first, and when. Nobody is started then, and nothing skips its review.
+pub(super) fn dry(caller: &Caller) -> Option<(String, Option<i64>)> {
+    usage::empty(caller, &numbers(caller))
 }
 
 /// Whether the pick needs no provider to be asked first, which takes seconds.
 pub(super) fn knows(caller: &Caller) -> bool {
-    usage::known(caller).as_object().is_some_and(|known| known.values().any(|each| !each.is("off")))
+    usage::room(caller, &usage::known(caller))
 }
 
 fn has_room(caller: &Caller, known: &Value, app: Provider) -> bool {
@@ -59,7 +64,7 @@ pub(super) fn worker(caller: &Caller, task: &Value) -> Pick {
         return lent;
     }
     let same = Provider::named(task.str("app")).filter(|app| fails == 1 && has_room(caller, &known, *app));
-    let app = same.or_else(|| Provider::named(&usage::best(caller, &known, &[]))).unwrap_or_else(|| who::mine(caller));
+    let app = same.or_else(|| Provider::named(&usage::best(caller, &known, &[]))).or_else(|| usage::unknown(caller, &known, None)).unwrap_or_else(|| who::mine(caller));
     let (middle, _, best) = app.sizes();
     match fails {
         0 => pick(caller, app, middle, "medium"),
@@ -79,21 +84,26 @@ pub(super) fn reviewer(caller: &Caller, task: &Value) -> Option<Pick> {
     let best = |but| borrow(caller, &known, |maker| maker.sizes().2, "medium", but);
     best(maker)
         .or_else(|| {
-            let app = Provider::named(&usage::best(caller, &known, &[maker.map_or("", Provider::name)]))?;
+            let app = Provider::named(&usage::best(caller, &known, &[maker.map_or("", Provider::name)])).or_else(|| usage::unknown(caller, &known, maker))?;
             Some(pick(caller, app, app.sizes().2, "medium"))
         })
         .or_else(|| best(None))
 }
 
+/// Whether an app runs a model of another maker.
+pub(super) fn is_lent(app: Provider, model: &str) -> bool {
+    Provider::of_model(model).is_some_and(|maker| maker != app)
+}
+
 impl Pick {
-    /// Its model and effort, where it is on the app that lends.
-    pub fn told(&self) -> (String, String) {
-        if self.app == LENDER { (self.model.clone(), self.effort.into()) } else { Default::default() }
+    /// As it is kept with the bundle until its worker or reviewer begins.
+    pub fn named(&self, role: &str) -> Value {
+        json!({"role": role, "app": self.app.name(), "model": self.model, "effort": self.effort, "at": now()})
     }
 
     /// How to start it. In T3 Code that is the whole call, so that nothing has to be looked up or made up for it.
     pub fn start(&self, caller: &Caller, task: &Value, role: &str, message: &str) -> String {
-        let name = if Provider::of_model(&self.model).is_some_and(|maker| maker != self.app) { LENT } else { self.app.name() };
+        let name = if is_lent(self.app, &self.model) { LENT } else { self.app.name() };
         let who = format!("{name}, model {}, effort {}", self.model, self.effort);
         if !slim::in_t3(caller) {
             let highest = if self.effort == "xhigh" { " (or its highest)" } else { "" };

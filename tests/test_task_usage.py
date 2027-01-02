@@ -26,17 +26,15 @@ class Usage(TaskCase):
     def usage(self):
         return self.call([AGENT, "usage"], None, None, 0).strip()
 
-    def test_more_left_for_the_time_goes_first(self):
+    def test_what_would_be_left_unused_goes_first_and_what_has_run_out_last(self):
         self.weeks(Claude=(80, 6 * DAY), Codex=(78, -100), Google=(50, 3 * DAY))
         self.assertEqual(self.usage(), "Use Google. Left of the week: Google 50%, ends in 3d (score 1.17); Claude 80%, ends in 6d (score 0.93); Codex 78% (score 0.78)")
-
-    def test_a_week_that_ends_within_a_day_goes_first_and_the_soonest(self):
+        # A week that ends within a day goes first, and of these the soonest.
         self.weeks(Claude=(80, 6 * DAY), Google=(31, 22 * 3600))
         self.assertEqual(self.usage(), "Use Google. Left of the week: Google 31%, ends in 22h; Claude 80%, ends in 6d (score 0.93)")
         self.weeks(Claude=(2, 3 * 3600), Google=(31, 22 * 3600))
         self.assertIn("Use Claude.", self.usage())
-
-    def test_what_has_run_out_or_rests_comes_last(self):
+        # What has run out or rests comes last.
         self.weeks(Claude=(80, None), Google=(1, 3 * 3600))
         self.assertEqual(self.usage(), "Use Claude. Left of the week: Claude 80% (score 0.80); Google 1%, ends in 3h")
         self.weeks(Claude=(80, 3600, 9), Google=(30, None, 50))
@@ -67,8 +65,10 @@ class Usage(TaskCase):
         self.write(".claude.json", "{}", self.home)
 
         def ends(resets):
-            self.app("claude", f"echo 'Current week (all models): 21% used · day 2 of 7 · resets {resets} (Europe/Copenhagen)'")
-            return self.asked()["Claude"]["ends"]
+            self.app("claude", f"echo 'Current session: 100% used · resets {resets} (Europe/Copenhagen)\nCurrent week (all models): 21% used · day 2 of 7 · resets {resets} (Europe/Copenhagen)'")
+            known = self.asked()["Claude"]
+            self.assertEqual((known["hours"], known["back"]), (0, known["ends"]))
+            return known["ends"]
         self.assertEqual(ends("Jan 5, 2027, 8pm"), calendar.timegm((2027, 1, 5, 19, 0, 0)))
         self.assertEqual(ends("Jul 5, 2027, 8:30pm"), calendar.timegm((2027, 7, 5, 18, 30, 0)))
         year = time.gmtime().tm_year
@@ -80,13 +80,14 @@ class Usage(TaskCase):
     def test_the_end_of_the_week_is_read_from_codex_and_google_and_no_mark_goes_along(self):
         self.write(".codex/auth.json", "{}", self.home)
         (self.home / ".gemini/antigravity-cli").mkdir(parents=True)
-        self.app("codex", """echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":22,"windowDurationMins":10080,"resetsAt":1799200091}}}}'""")
+        self.app("codex", """echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":22,"windowDurationMins":10080,"resetsAt":1799200091},"secondary":{"usedPercent":9,"windowDurationMins":300,"resetsAt":1799100091}}}}'""")
         week = '{"window":"weekly","remaining_fraction":0.3077,"reset_time":"2027-01-02T01:24:47Z"}'
         self.app("agy", f"""[ -z "${{AGY_CLI_FORCE_FILE_TOKEN_STORAGE+x}}${{ANTIGRAVITY_AGENT+x}}" ] || exit 1
-echo '{{"command":{{"data":{{"groups":[{{"name":"Gemini Models","buckets":[{week}]}}]}}}}}}'""")
+echo '{{"command":{{"data":{{"groups":[{{"name":"Gemini Models","buckets":[{week},{week.replace("weekly", "5h").replace("02T", "01T")}]}}]}}}}}}'""")
         self.env.update(AGY_CLI_FORCE_FILE_TOKEN_STORAGE="true", ANTIGRAVITY_AGENT="1")  # As in an agent of Gemini.
         known = self.asked()
         self.assertEqual((known["Codex"]["ends"], known["Google"]["ends"]), (1799200091, calendar.timegm((2027, 1, 2, 1, 24, 47))))
+        self.assertEqual((known["Codex"]["back"], known["Google"]["back"]), (1799100091, calendar.timegm((2027, 1, 1, 1, 24, 47))))
         self.assertEqual((known["Codex"]["week"], known["Google"]["week"]), (78, 31))
 
 

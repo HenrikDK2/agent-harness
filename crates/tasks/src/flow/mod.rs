@@ -45,7 +45,7 @@ agent task review ID                  what a reviewer looks at
 agent task pass ID                    all of it works: it goes to main
 agent task fail ID N "WHY" [N "WHY"...]   these items are broken or missing. All others go to main
 agent task tell ID "WORDS"            the user's answer or correction
-agent task gone ID                    its worker has ended without a word: the next one goes on, at the same step
+agent task gone ID                    its worker or reviewer has ended without a word, or by its limit: the next one goes on, at the same step, where usage is left
 agent task land ID                    put it on main now: after the user's own edits were in the way
 agent task drop ID [N] "USER'S WORDS" the user no longer wants it
 agent task pause "USER'S WORDS" [--finish]   stop all work, or with --finish only start nothing new

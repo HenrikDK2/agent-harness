@@ -9,8 +9,8 @@ use super::land::{self, Landed};
 use super::worker::{release, rest_of};
 use super::{builder, check, ladder, Words};
 use crate::copies::git_ok;
-use crate::repo::{git, git_fine, me, quote, short, text, Fields, Repo};
-use crate::{stop, Result};
+use crate::repo::{git, git_fine, me, now, quote, short, text, Fields, Repo};
+use crate::{stop, who, Result};
 
 pub(super) fn review(repo: &Repo, words: &Words) -> Result<()> {
     let (caller, id) = (repo.caller, words.id()?);
@@ -19,7 +19,18 @@ pub(super) fn review(repo: &Repo, words: &Words) -> Result<()> {
         let task = find_mut(book, id)?;
         in_review(task)?;
         not_ones_own(task, &me)?;
+        // Who asks once more, after its app cut its memory short, is still the same.
+        if task.str("reviewer") != me || !task["looks"].is_object() {
+            let app = who::mine(caller).name();
+            let named = &task["named"];
+            let model = match who::ran_on(caller).0 {
+                none if none.is_empty() && named.str("app") == app && named.str("role") == "review" => named.text("model"),
+                model => model,
+            };
+            task["looks"] = json!({"app": app, "model": model, "at": now()});
+        }
         task["reviewer"] = me.into();
+        task["named"] = Value::Null;
         Ok(task.clone())
     })?;
     let path = repo.slot(task.text("slot"));
@@ -106,6 +117,7 @@ pub(super) fn land(repo: &Repo, words: &Words) -> Result<()> {
     }
     match task.str("state") {
         "ready" => {}
+        "review" if ladder::dry(repo.caller).is_some() => return stop(format!("Every provider has run out of usage. Bundle {id} waits for a reviewer until one has something again. Run: agent task")),
         "review" if ladder::reviewer(repo.caller, &task).is_none() => {}
         "review" => return stop(format!("Another provider has room to review bundle {id}. Run: agent task")),
         state => return stop(format!("Bundle {id} is {state}, so it cannot land now. Run: agent task")),

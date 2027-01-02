@@ -225,11 +225,16 @@ class Models(unittest.TestCase):
 
     def test_a_start_that_agent_task_printed_after_failures(self):
         repo = self.home / "app"
-        self.write("app/.git/agent/tasks.json", json.dumps({"tasks": [{"id": 1, "state": "open", "dearest": True}, {"id": 2, "state": "open"}]}))
+        self.write("app/.git/agent/tasks.json", json.dumps({"tasks": [{"id": 1, "state": "open", "dearest": True}, {"id": 2, "state": "open"}, {"id": 4, "state": "review"}]}))
         start = lambda key: self.guard("Agent", {"prompt": f"Do what this prints: cd {repo} && agent task start {key}", "model": "opus"}, [user("x")])
         self.passes(start(1))
         for key in (2, 3, 11):
             self.assertEqual(self.swapped(start(key))["model"], "sonnet")
+        # A review that it printed is the strongest's too, also on the lead's own app: another maker may have run out.
+        review = lambda key: self.guard(T3 + "delegate_task", {"task": f"cd {repo} && agent task review {key}", "role": "review", "target": {"providerInstanceId": "claudeAgent", "model": OPUS}}, [user("x")])
+        self.passes(review(4))
+        for key in (1, 2):
+            self.assertEqual(self.swapped(review(key))["target"]["model"], SONNET)
 
     def test_one_the_user_wants_never_used_is_never_started(self):
         repo = self.home / "app"

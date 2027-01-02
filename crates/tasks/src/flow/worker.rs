@@ -26,7 +26,12 @@ pub(super) fn take(repo: &Repo, id: i64) -> Result<()> {
     let app = models::mine(caller).name();
     // Antigravity tells no command which model runs it. Then it is the one that the lead was told to start.
     if model.is_empty() && app == LENDER.name() {
-        (model, effort) = ladder::worker(caller, find(&repo.read()?, id)?).told();
+        let book = repo.read()?;
+        let task = find(&book, id)?;
+        let named = if task["named"].str("app") == app && task["named"].str("role") == "implementation" { task["named"].clone() } else { ladder::worker(caller, task).named("implementation") };
+        if named.str("app") == app {
+            (model, effort) = (named.text("model"), named.text("effort"));
+        }
     }
     let (task, fresh) = repo.change(|book| {
         let me = me(caller, book);
@@ -55,6 +60,7 @@ pub(super) fn take(repo: &Repo, id: i64) -> Result<()> {
         task["slot"] = slot.into();
         task["state"] = "running".into();
         task["app"] = app.into();
+        task["named"] = Value::Null;
         task.list_mut("tries").push(json!({"who": me, "app": app, "model": model, "effort": effort, "at": now(), "checks": 0}));
         let task = task.clone();
         event(book, "started", json!({"task": id, "model": model, "effort": effort}));
@@ -427,10 +433,10 @@ pub(super) fn hand_in(repo: &Repo, id: i64) -> Result<()> {
     // What passed once, or nobody can look at, goes straight on.
     let alone = task.is("quick") || task.is("passed");
     if !alone {
-        usage::refresh(caller);
+        usage::refresh(caller, true);
     }
-    let reviewer = if alone { None } else { ladder::reviewer(caller, &task) };
-    if reviewer.is_none() {
+    // Where everybody has run out, it waits for a reviewer.
+    if alone || ladder::reviewer(caller, &task).is_none() && ladder::dry(caller).is_none() {
         let landed = land::finish(repo, id, path)?;
         drop(handing);
         return match landed {
@@ -461,6 +467,7 @@ pub(super) fn hand_in(repo: &Repo, id: i64) -> Result<()> {
         task["head"] = head.as_str().into();
         task["checked"] = json!([head, base]);
         task["state"] = "review".into();
+        task["reviewer"] = "".into(); // The one of an earlier look is no longer at it.
         event(book, "handed in", json!({"task": id}));
         Ok(())
     })?;
@@ -613,39 +620,70 @@ pub(super) fn ask(repo: &Repo, words: &Words) -> Result<()> {
 /// Seconds. Who ends sooner, without a word, met a limit or an app that does not work.
 const AT_ONCE: f64 = 300.0;
 
-/// A worker whose app or limit ended it did not fail.
+/// Who is at this bundle now, or was named for it and never began: its app, its model, and since when.
+fn at_it(task: &Value) -> Option<Value> {
+    let one = match task.str("state") {
+        "running" => task.list("tries").last().cloned()?,
+        "review" if task.is("reviewer") => task["looks"].clone(),
+        "review" if task["named"].str("role") == "review" => task["named"].clone(),
+        "waiting" if task["named"].str("role") == "implementation" => task["named"].clone(),
+        _ => return None,
+    };
+    one.is_object().then_some(one)
+}
+
+/// A worker or reviewer whose app or limit ended it did not fail. What its app has left is asked at once, so that the next
+/// one goes to another, of the same size.
 pub(super) fn gone(repo: &Repo, words: &Words) -> Result<()> {
     let id = words.id()?;
     if repo.worker_slot().is_some() {
         return Err(Error::Stop("Only the lead says so. Do you give up? agent task stuck".into()));
     }
+    if builder::has_job(repo, id, "settle") || builder::has_job(repo, id, "fail") {
+        repo.caller.say(format!("Bundle {id} was judged already, and the builder is at it. Nothing is lost."));
+        return super::lead::screen(repo);
+    }
+    let was = at_it(find(&repo.read()?, id)?);
+    let same = |task: &Value| at_it(task).map(|one| one.num("at")) == was.as_ref().map(|one| one.num("at"));
+    // Who handed in and then ended did its work: only what its app has left is asked.
+    let hands_in = builder::has_job(repo, id, "hand-in");
+    if let Some((one, app)) = was.as_ref().and_then(|one| Some((one, Provider::named(one.str("app"))?))) {
+        usage::ended(repo.caller, app, ladder::is_lent(app, one.str("model")), !hands_in && now() - one.num("at") < AT_ONCE);
+    }
     if builder::has_job(repo, id, "hand-in") {
         // Its work goes on without it. Does it come back, then for the next worker (`came_back`).
         repo.change(|book| {
-            find_mut(book, id)?["gone"] = true.into();
+            let task = find_mut(book, id)?;
+            if task.str("state") == "running" {
+                task["gone"] = true.into();
+            }
             Ok(())
         })?;
         if builder::has_job(repo, id, "hand-in") {
             repo.caller.say(format!("The builder has bundle {id}: it is checked, and goes on by itself. Nothing is lost. Something wrong with it? Then it waits for a new worker by itself."));
             return super::lead::screen(repo);
         }
-        if find(&repo.read()?, id)?.str("state") != "running" {
-            return super::lead::screen(repo);
-        }
+    }
+    // Asking takes a while. Has the bundle gone on meanwhile, then whoever is at it now is not the one that is gone.
+    if !same(find(&repo.read()?, id)?) {
+        return super::lead::screen(repo);
     }
     crate::checks::stop_running(repo, id);
-    if let Some(last) = find(&repo.read()?, id)?.list("tries").last() {
-        if last.str("app") == LENDER.name() && now() - last.num("at") < AT_ONCE {
-            usage::failed(repo.caller, Provider::of_model(last.str("model")).is_some_and(|maker| maker != LENDER));
-        }
-    }
     let fault = super::builder::take(repo, id, "hand-in");
     repo.change(|book| {
         let task = find_mut(book, id)?;
+        if !same(task) {
+            return Ok(());
+        }
         match task.str("state") {
             "running" => {}
             "review" => {
                 task["reviewer"] = "".into();
+                task["named"] = Value::Null;
+                return Ok(());
+            }
+            "waiting" if was.is_some() => {
+                task["named"] = Value::Null; // It never began.
                 return Ok(());
             }
             state => return stop(format!("Bundle {id} is {state}: it has no worker.")),

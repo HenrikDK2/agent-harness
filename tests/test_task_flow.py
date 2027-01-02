@@ -4,7 +4,7 @@ import json
 import re
 import unittest
 
-from task_case import TaskCase
+from task_case import AGENT, TaskCase
 
 
 class Flow(TaskCase):
@@ -524,9 +524,27 @@ class Builder(TaskCase):
         run.kill()
         run.wait()
         self.assertIn("The builder has bundle 1", self.task("gone", "1", who="lead"))
+        self.assertNotIn("did not work", self.call([AGENT, "usage"]))  # It was done, and did not fail at once.
         slow.unlink()
         self.until(lambda: self.one(1)["state"] == "waiting")
         self.assertIn("a.txt is a bug", self.task("start", "1", who="w9"))
+        # The same for a reviewer who has judged: what it said goes on.
+        (self.home / "checking").unlink()
+        self.write("check.sh", f"touch {self.home}/checking\nwhile [ -e {slow} ]; do sleep 0.05; done\n", self.copy(1))
+        self.assertIn("Handed in", self.task("done", "1", "1", "did it", cwd=self.copy(1), who="w9"))
+        self.write("b.txt", "main went on\n")
+        self.commit("b")
+        slow.touch()
+        (self.home / "checking").unlink()
+        self.task("review", "1", who="r1")
+        run = self.background("pass", "1", cwd=self.repo, who="r1")
+        self.until((self.home / "checking").exists)
+        run.kill()
+        run.wait()
+        self.assertIn("Bundle 1 was judged already", self.task("gone", "1", who="lead"))
+        self.assertTrue(self.one(1)["reviewer"])
+        slow.unlink()
+        self.until(lambda: self.one(1)["state"] == "accepted")
 
 
 if __name__ == "__main__":

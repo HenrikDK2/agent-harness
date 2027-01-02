@@ -105,12 +105,15 @@ impl Call<'_> {
         false
     }
 
-    /// Whether this message is a start that `agent task` printed for a task that has earned the strongest.
+    /// Whether this message is a start that `agent task` printed for a task that has earned the strongest, or for a review,
+    /// which is always the strongest's.
     fn printed(&self, message: &str) -> bool {
         // Codex can seal the message, one long word: then any such task of the project will do.
         let sealed = message.len() >= 100 && !message.contains(char::is_whitespace);
-        let at = message.find("task start ").filter(|&at| message[..at].ends_with("agent ") || message[..at].ends_with("agent' "));
-        let key: Option<i64> = at.and_then(|at| message[at + 11..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+        let found = |word: &str| message.find(word).filter(|&at| message[..at].ends_with("agent ") || message[..at].ends_with("agent' "));
+        let (start, review) = (found("task start "), found("task review "));
+        let at = start.or(review);
+        let key: Option<i64> = at.and_then(|at| message[at + if start.is_some() { 11 } else { 12 }..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
         if key.is_none() && !sealed {
             return false;
         }
@@ -122,7 +125,9 @@ impl Call<'_> {
         let Some(Value::Arr(tasks)) = json::parse(&list).and_then(|book| book.get("tasks").cloned()) else { return false };
         tasks.iter().any(|task| {
             let this = key.is_none_or(|key| task.get("id").is_some_and(|id| id.same(&Value::Int(key.to_string().into()))));
-            this && task.get("dearest").is_some_and(Value::truthy) && !matches!(text(task, "state"), Some("accepted" | "dropped"))
+            let state = text(task, "state");
+            let begins = start.is_some() || sealed;
+            this && (begins && task.get("dearest").is_some_and(Value::truthy) && !matches!(state, Some("accepted" | "dropped")) || (review.is_some() || sealed) && start.is_none() && state == Some("review"))
         })
     }
 

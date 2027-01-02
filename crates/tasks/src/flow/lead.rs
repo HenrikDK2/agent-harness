@@ -13,6 +13,7 @@ use crate::{stop, Result};
 const HOW: &str = "You lead. Web search, research, more than 5 files to read: send scouts, one for each separate topic, at most 4, all at once. You compare, judge and write.\n\
 Scripts and small edits you do yourself: agent task quick \"WHAT\" gives you a copy to edit, and no review.\n\
 Bigger work a worker does: agent task add \"SIZE ABOUT: THE USER'S WORDS\"..., as in \"small doors: The handles are too dark\". SIZE: small (minutes), medium (up to an hour), large (more). ABOUT: one or two words, the same ones for the same thing. The program bundles by that, so be right about the size. Each wish is ONE change that can be seen working by itself: is it several systems, write each as a wish. Rests it on another bundle? --after ID. Look nothing up for a worker, it reads for itself.\n\
+A provider that runs out of usage is never the user's business: another one of the same size goes on by itself. They want that, so switch without asking. Did a worker or reviewer end, finished or failed, without handing in or judging? agent task gone ID, then start what that names.\n\
 The user wants to see something on their screen: agent task open \"THEIR WORDS\" -- COMMAND";
 
 /// A helper's call goes back to its own bundle.
@@ -40,6 +41,11 @@ struct Open {
     held: Vec<String>,
     later: Vec<String>,
     todo: Vec<String>,
+    /// No provider has anything left: who has first, and when. What waits for that.
+    dry: Option<(String, Option<i64>)>,
+    dried: Vec<String>,
+    /// Who was named for which bundle.
+    named: Vec<(i64, Value)>,
 }
 
 impl Open {
@@ -48,6 +54,35 @@ impl Open {
         let ready = if crate::slim::in_t3(caller) && lines.iter().any(|line| line.contains("delegate_task on")) { ". The calls are complete: send each as it is, and look up no models or settings for them" } else { "" };
         format!("DO NOW, all at once{ready}\n{}", lines.join("\n"))
     }
+
+    /// What waits for usage, and how it goes on by itself.
+    fn dried(&self, repo: &Repo) -> Option<String> {
+        let (who, at) = self.dry.as_ref().filter(|_| !self.dried.is_empty())?;
+        // Where nobody told when: in about an hour. One that should be back and is not: in some minutes. Said again, it
+        // names the same wake-up.
+        let soon = now() as i64;
+        let at = at.map_or(((soon + 1800) / 3600 + 1) * 3600, |at| if at > soon { at + 60 } else { (soon / 300 + 2) * 300 });
+        let mut said = format!("NO USAGE LEFT at any provider, so these wait: {}. First back: {who}, at {}. Their work is kept. The user has to do nothing", self.dried.join(", "), moment(at, "%H:%M on %d %b", false));
+        if crate::slim::in_t3(repo.caller) {
+            let folder = repo.checkout().unwrap_or_else(|| repo.here.clone());
+            let call = json!({"title": "Usage is back", "clientRequestId": format!("usage-back-{at}"), "bindToCurrentThread": true, "schedule": {"type": "once", "runAt": moment(at, "%Y-%m-%dT%H:%M:%SZ", true)}, "prompt": format!("Usage is back. Run this and do what it says: cd {} && agent task", quote(&text(&folder)))});
+            said += &format!(": they want this wake-up. Send it once, as it is, then end your turn: schedule_task\n     {call}");
+        } else {
+            said += ". Then: agent task";
+        }
+        Some(said)
+    }
+}
+
+/// A time as people here read it, or as it is everywhere.
+fn moment(at: i64, form: &str, everywhere: bool) -> String {
+    let form = std::ffi::CString::new(form).unwrap_or_default();
+    let (mut when, mut out) = (unsafe { std::mem::zeroed::<libc::tm>() }, [0u8; 64]);
+    let long = unsafe {
+        if everywhere { libc::gmtime_r(&at, &mut when) } else { libc::localtime_r(&at, &mut when) };
+        libc::strftime(out.as_mut_ptr().cast(), out.len(), form.as_ptr(), &when)
+    };
+    String::from_utf8_lossy(&out[..long]).into_owned()
 }
 
 /// For a new conversation in a project where work waits and nobody is at it: what `agent task` would say, so that it
@@ -93,10 +128,26 @@ pub(super) fn screen(repo: &Repo) -> Result<()> {
     if book.is("paused") {
         caller.say(format!("PAUSED: \"{}\". Start nothing. On the user's word: agent task resume", book.str("paused")));
     }
-    crate::usage::refresh(caller);
+    crate::usage::refresh(caller, book.list("tasks").iter().any(|task| task.str("state") == "review"));
+    let book = repo.read()?; // Asking takes its time, in which a reviewer may have begun.
     let open = open(repo, &book);
+    // Kept until they begin: one whose app lets it do nothing at all is then known too.
+    let same = |task: &Value, one: &Value| ["role", "app", "model", "effort"].iter().all(|key| task["named"].str(key) == one.str(key));
+    if open.named.iter().any(|(id, one)| find(&book, *id).is_ok_and(|task| !same(task, one))) {
+        repo.change(|book| {
+            for (id, one) in &open.named {
+                let task = find_mut(book, *id)?;
+                let wants = if task.str("state") == "waiting" { "implementation" } else { "review" };
+                let begun = !matches!(task.str("state"), "waiting" | "review") || wants == "review" && task.is("reviewer");
+                if !begun && one.str("role") == wants && !same(task, one) {
+                    task["named"] = one.clone();
+                }
+            }
+            Ok(())
+        })?;
+    }
     if !open.at_work.is_empty() {
-        caller.say(format!("AT WORK (ended without a word? agent task gone ID)\n{}", open.at_work.join("\n")));
+        caller.say(format!("AT WORK (one ended without handing in, or by its limit? agent task gone ID)\n{}", open.at_work.join("\n")));
     }
     if !open.waits.is_empty() {
         caller.say(format!("WAITS for a free place: {}", open.waits.join(", ")));
@@ -107,9 +158,12 @@ pub(super) fn screen(repo: &Repo) -> Result<()> {
     if !open.later.is_empty() {
         caller.say(format!("LATER, by itself: {}", open.later.join(", ")));
     }
-    if open.todo.is_empty() {
+    if let Some(dried) = open.dried(repo) {
+        caller.say(dried);
+    } else if open.todo.is_empty() {
         caller.say(if open.at_work.is_empty() { "Nothing is open." } else { "Nothing to do until one of them ends. End your turn." });
-    } else {
+    }
+    if !open.todo.is_empty() {
         caller.say(open.todo(caller));
     }
     let areas = bundle::areas(&book);
@@ -122,6 +176,9 @@ fn open(repo: &Repo, book: &Value) -> Open {
     let (mut at_work, mut todo, mut later) = (Vec::new(), Vec::new(), Vec::new());
     let mut free = if book.is("paused") { 0 } else { places(repo, book) };
     let (mut waits, mut held) = (Vec::new(), Vec::new());
+    let (mut dried, mut named) = (Vec::new(), Vec::new());
+    let wanted = book.list("tasks").iter().any(|task| matches!(task.str("state"), "waiting" | "review") && !task.is("held"));
+    let dry = if wanted { ladder::dry(caller) } else { None };
     let all_stand = repo.slots.join("paused").exists(); // Not with `--finish`: then reviews go on too.
     for task in book.list("tasks") {
         let (id, name) = (task.id(), called(task));
@@ -137,16 +194,27 @@ fn open(repo: &Repo, book: &Value) -> Open {
             "waiting" if held_by(book, task).is_some() => later.push(format!("{name} after {}", held_by(book, task).map_or(0, Fields::id))),
             "waiting" if free == 0 => waits.push(name),
             "review" | "ready" if all_stand => waits.push(name),
+            "review" if task.is("reviewer") => {
+                let by = Some(task["looks"].str("model")).filter(|model| !model.is_empty()).unwrap_or("a reviewer");
+                let since = Some(task["looks"].num("at")).filter(|at| *at > 0.0).map(|at| format!(", since {}", ago(at)));
+                at_work.push(format!("  {name}: {by} reviews it{}", since.unwrap_or_default()));
+            }
+            "waiting" | "review" if dry.is_some() => dried.push(name),
             "waiting" => {
                 free -= 1;
                 let why = match task.int("fails") {
                     0 => String::new(),
                     fails => format!(", try {} of 3, a NEW worker", fails + 1),
                 };
-                todo.push(format!("Start a worker for {name}{why}: {}", ladder::worker(caller, task).start(caller, task, "implementation", &go(repo, "start", id))));
+                let pick = ladder::worker(caller, task);
+                named.push((id, pick.named("implementation")));
+                todo.push(format!("Start a worker for {name}{why}: {}", pick.start(caller, task, "implementation", &go(repo, "start", id))));
             }
             "review" => todo.push(match ladder::reviewer(caller, task) {
-                Some(pick) => format!("Start a NEW reviewer for {name}: {}", pick.start(caller, task, "review", &go(repo, "review", id))),
+                Some(pick) => {
+                    named.push((id, pick.named("review")));
+                    format!("Start a NEW reviewer for {name}: {}", pick.start(caller, task, "review", &go(repo, "review", id)))
+                }
                 None => format!("No other provider has room to review {name}, so its check counts: agent task land {id}"),
             }),
             "ready" => todo.push(format!("{name} is finished, but not on {}: {} Tell the user. Then: agent task land {id}", repo.main, task.str("fault"))),
@@ -154,7 +222,7 @@ fn open(repo: &Repo, book: &Value) -> Open {
             _ => {}
         }
     }
-    Open { at_work, waits, held, later, todo }
+    Open { at_work, waits, held, later, todo, dry, dried, named }
 }
 
 pub(super) fn add(repo: &Repo, words: &Words) -> Result<()> {

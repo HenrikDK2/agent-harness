@@ -18,8 +18,15 @@ pub const FRESH: f64 = 5.0 * 60.0;
 pub const OLD: f64 = 2.0 * 3600.0;
 /// Percent of the five hours.
 pub const RESTS: i64 = 10;
-/// Seconds for which the app that lends is left alone when it does not work although it says that something is left.
+/// Seconds for which an app is left alone when it does not work although it says that something is left, or says nothing:
+/// first and, where it does that again within the hour, from then on.
+const BREAK: f64 = 600.0;
 const PAUSE: f64 = 3600.0;
+/// Seconds after which one that gave no answer is asked again. One that took longer than `SLOW` waits like the others.
+const RETRY: f64 = 30.0;
+const SLOW: f64 = 5.0;
+/// An answer this old still tells why a worker ended just now.
+const JUST: f64 = 10.0;
 
 fn file(caller: &Caller) -> PathBuf {
     caller.home().join(".local/state/agent-harness/usage.json")
@@ -29,8 +36,8 @@ fn read(caller: &Caller) -> Map<String, Value> {
     let mut known: Map<String, Value> = fs::read(file(caller)).ok().and_then(|said| serde_json::from_slice(&said).ok()).unwrap_or_default();
     // The app that lends is never off for good: it comes back by itself.
     for name in [LENDER.name(), LENT] {
-        if let Some(each) = known.get_mut(name).filter(|each| each.is("off") && now() - each.num("off") > PAUSE).and_then(Value::as_object_mut) {
-            each.shift_remove("off");
+        if let Some(off) = known.get_mut(name).and_then(Value::as_object_mut).and_then(|each| each.shift_remove("off")).and_then(|off| off.as_f64()) {
+            known[name]["until"] = known[name].num("until").max(off + PAUSE).into(); // An earlier harness wrote it.
         }
     }
     known
@@ -50,10 +57,11 @@ fn write(caller: &Caller, known: &Map<String, Value>) -> std::io::Result<()> {
     fs::rename(&new, file(caller))
 }
 
-/// {name: {asked, at, week, hours (null: no such limit), ends (of the week, null: not told), off (since when, by the user)}}
+/// {name: {asked, at, week, hours (null: no such limit), ends (of the week, null: not told), back (when the hours end),
+/// off (since when, by the user), until (left alone until then), unsure (only as long as it does not answer), slow}}
 /// for each provider that is used on this computer or switched off.
 pub fn left(caller: &Caller) -> Value {
-    ask(caller, &ALL)
+    ask(caller, &ALL, FRESH)
 }
 
 /// The names under which the numbers of an app are kept.
@@ -61,51 +69,63 @@ fn entries(app: Provider) -> Vec<&'static str> {
     if app == LENDER { vec![app.name(), LENT] } else { vec![app.name()] }
 }
 
-/// The numbers of the app that lends are never older than a few minutes, as what it lends is used up first.
-pub fn refresh(caller: &Caller) {
-    ask(caller, &[LENDER]);
+/// The numbers of the app that lends are never older than a few minutes, as what it lends is used up first. Those of the
+/// others count as soon as it lends nothing, or a bundle needs a reviewer of another maker.
+pub fn refresh(caller: &Caller, others: bool) {
+    if others || !lends(caller, &ask(caller, &[LENDER], FRESH)) {
+        ask(caller, &ALL, FRESH);
+    }
 }
 
-fn ask(caller: &Caller, apps: &[Provider]) -> Value {
+/// Asks those whose answer is older than `fresh` seconds.
+fn ask(caller: &Caller, apps: &[Provider], fresh: f64) -> Value {
     let mut known = read(caller);
     let off = |name: &str| known.get(name).is_some_and(|each| each.is("off"));
-    let old = |name: &str| now() - known.get(name).map_or(0.0, |each| each.num("asked")) > FRESH;
-    let wanted: Vec<_> = apps.iter().filter(|app| !entries(**app).into_iter().all(off) && signed_in(caller, app.name()) && old(app.name())).map(|app| (entries(*app), asker(*app))).collect();
+    let old = |name: &str| {
+        let each = known.get(name).unwrap_or(&Value::Null);
+        let silent = each.num("asked") > each.num("at") && !each.is("slow");
+        now() - each.num("asked") > if silent { RETRY.min(fresh) } else { fresh }
+    };
+    // Each limit of an app begins anew at its own time.
+    let anew = |app: Provider| entries(app).into_iter().any(|name| !off(name) && known.get(name).is_some_and(ended_since));
+    let wanted: Vec<_> = apps.iter().filter(|app| !entries(**app).into_iter().all(off) && signed_in(caller, app.name()) && (old(app.name()) || anew(**app))).map(|app| (entries(*app), asker(*app))).collect();
     if !wanted.is_empty() {
-        let answers: Vec<(String, Value)> = std::thread::scope(|scope| {
+        let answers: Vec<(&str, Value)> = std::thread::scope(|scope| {
             let asked: Vec<_> = wanted
                 .iter()
                 .map(|(names, ask)| {
-                    let old: Vec<(&str, Value)> = names.iter().map(|name| (*name, known.get(*name).cloned().unwrap_or_else(|| json!({})))).collect();
                     scope.spawn(move || {
+                        let began = now();
                         let said = ask(caller);
-                        let one = |(at, (name, mut new)): (usize, (&str, Value))| {
-                            new["asked"] = now().into(); // One that does not answer is not asked again at once.
-                            if let Some((Some(week), hours, ends)) = said.get(at) {
-                                new["at"] = now().into();
-                                new["week"] = (week.round_ties_even() as i64).into();
-                                new["hours"] = hours.map(|hours| hours.round_ties_even() as i64).into();
-                                new["ends"] = (*ends).into();
-                            }
-                            (name.to_string(), new)
+                        let asked = now();
+                        let one = |(at, name): (usize, &&'static str)| {
+                            let new = match said.get(at) {
+                                Some(Left { week: Some(week), hours, ends, back }) => {
+                                    let whole = |left: f64| left.round_ties_even() as i64;
+                                    json!({"asked": asked, "at": asked, "week": whole(*week), "hours": hours.map(whole), "ends": ends, "back": back})
+                                }
+                                _ => json!({"asked": asked, "slow": asked - began > SLOW}),
+                            };
+                            (*name, new)
                         };
-                        old.into_iter().enumerate().map(one).collect::<Vec<_>>()
+                        names.iter().enumerate().map(one).collect::<Vec<_>>()
                     })
                 })
                 .collect();
             asked.into_iter().filter_map(|answer| answer.join().ok()).flatten().collect()
         });
         let _held = held(caller);
-        let there = read(caller); // Switched meanwhile, perhaps.
-        known = there.clone();
-        for (name, mut new) in answers {
-            match there.get(&name).and_then(|each| each.get("off")) {
-                Some(off) => new["off"] = off.clone(),
-                None => {
-                    new.as_object_mut().map(|new| new.shift_remove("off"));
+        known = read(caller); // Switched meanwhile, or asked by another one: only what is new goes in.
+        for (name, new) in answers {
+            let Some(each) = known.entry(name).or_insert_with(|| json!({})).as_object_mut() else { continue };
+            let Value::Object(new) = new else { continue };
+            if new.contains_key("at") {
+                each.shift_remove("slow");
+                if each.shift_remove("unsure").is_some() {
+                    each.shift_remove("until"); // It was left alone only for its silence.
                 }
             }
-            known.insert(name, new);
+            each.extend(new);
         }
         if _held.is_some() {
             let _ = write(caller, &known);
@@ -120,8 +140,13 @@ pub fn known(caller: &Caller) -> Value {
     recent(read(caller))
 }
 
+/// Whether one of its limits has begun anew since it was asked, so that what it said no longer holds.
+fn ended_since(each: &Value) -> bool {
+    ["back", "ends"].iter().filter_map(|key| each[*key].as_f64()).any(|end| each.num("asked") < end && end <= now())
+}
+
 fn recent(mut known: Map<String, Value>) -> Value {
-    known.retain(|_, each| each.is("off") || now() - each.num("at") < OLD);
+    known.retain(|_, each| each.is("off") || alone(each) || now() - each.num("at") < OLD);
     Value::Object(known)
 }
 
@@ -189,9 +214,14 @@ fn score(each: &Value, at: f64) -> f64 {
     each.num("week") / to_go(each, at).map_or(100.0, |seconds| seconds / (7.0 * 864.0))
 }
 
-/// Run out: it gets no new work, so that the workers already on it can finish.
-fn out(each: &Value) -> bool {
-    each.is("off") || each.int("week") < 2 || each.get("hours").and_then(Value::as_i64) == Some(0)
+/// Left alone for a while, as it did not work.
+fn alone(each: &Value) -> bool {
+    each.num("until") > now()
+}
+
+/// Run out: it gets no new work, so that the workers already on it can finish. What is lent is used to the last percent.
+fn out(name: &str, each: &Value) -> bool {
+    each.is("off") || alone(each) || each.int("week") < if name == LENT { 1 } else { 2 } || each.get("hours").and_then(Value::as_i64) == Some(0)
 }
 
 pub(crate) fn rests(each: &Value) -> bool {
@@ -200,29 +230,72 @@ pub(crate) fn rests(each: &Value) -> bool {
 
 /// Whether anything is left of what the one app lends of the other makers' models. That is used before all else.
 pub fn lends(caller: &Caller, known: &Value) -> bool {
-    let each = &known[LENT];
-    !each.is("off") && each.int("week") > 0 && each.get("hours").and_then(Value::as_i64) != Some(0) && guarded(caller, LENDER.name())
+    !out(LENT, &known[LENT]) && has_lent(caller) && guarded(caller, LENDER.name())
 }
 
-/// A worker on the app that lends ended at once, with a model of its own or a lent one. What it says counts: has that
-/// run out, it comes back with its limit. Else something is wrong with it, and it is left alone for a while.
-pub fn failed(caller: &Caller, lent: bool) {
-    let name = if lent { LENT } else { LENDER.name() };
-    change(caller, LENDER, |each| {
-        each.shift_remove("asked");
-    });
-    if !out(&ask(caller, &[LENDER])[name]) {
-        pause(caller, &[name]);
+/// Whether it has a model of another maker at all.
+fn has_lent(caller: &Caller) -> bool {
+    ALL.iter().any(|maker| *maker != LENDER && agent_base::models::lent(&caller.home(), maker.sizes().0).is_some())
+}
+
+/// Whether anybody can be given work, by what is known.
+pub fn room(caller: &Caller, known: &Value) -> bool {
+    lends(caller, known) || !best(caller, known, &[]).is_empty()
+}
+
+/// A worker or reviewer on this app, with a model of its own or a lent one, ended without handing in. What the app says
+/// counts: has that run out, it comes back with its limit. Says it nothing, or ended the worker `at_once` although
+/// something is left, then something is wrong with it, and it is left alone for a while.
+pub fn ended(caller: &Caller, app: Provider, lent: bool, at_once: bool) {
+    let name = if lent { LENT } else { app.name() };
+    ask(caller, &[app], JUST);
+    let known = Value::Object(read(caller)); // Also of one that never answered, or long ago.
+    let each = &known[name];
+    let silent = signed_in(caller, app.name()) && each.num("asked") > each.num("at");
+    if silent && !each.is("off") || at_once && !out(name, each) {
+        pause(caller, &[name], None, silent);
     }
 }
 
-fn pause(caller: &Caller, names: &[&str]) -> bool {
+/// Without `seconds` a break, or longer where it had one within the hour. Two that end together are one reason for it.
+fn pause(caller: &Caller, names: &[&str], seconds: Option<f64>, unsure: bool) -> bool {
     let held = held(caller);
     let mut known = read(caller);
     for name in names {
-        known.entry(name.to_string()).or_insert_with(|| json!({}))["off"] = now().into();
+        let each = known.entry(name.to_string()).or_insert_with(|| json!({}));
+        if seconds.is_none() && alone(each) {
+            continue;
+        }
+        let longer = now() - each.num("until") < PAUSE;
+        each["until"] = (now() + seconds.unwrap_or(if longer { PAUSE } else { BREAK })).into();
+        each["unsure"] = unsure.into();
     }
     held.is_some() && write(caller, &known).is_ok()
+}
+
+/// Where all that is used here has run out: who has something again first, and when, as far as that was told.
+/// None: somebody has room, or of somebody nobody knows.
+pub fn empty(caller: &Caller, known: &Value) -> Option<(String, Option<i64>)> {
+    let used: Vec<&str> = names().into_iter().filter(|name| signed_in(caller, name) && guarded(caller, name) && !known[*name].is("off")).collect();
+    if used.is_empty() || room(caller, known) || used.iter().any(|name| known.get(name).is_none()) {
+        return None;
+    }
+    let lent = Some(LENT).filter(|_| used.contains(&LENDER.name()) && known.get(LENT).is_some() && has_lent(caller));
+    let first = used.into_iter().chain(lent).map(|name| (name, again(name, &known[name]))).min_by_key(|(_, at)| at.unwrap_or(i64::MAX))?;
+    Some((first.0.to_string(), first.1))
+}
+
+/// When all that holds it back is over. None where one of these was not told.
+fn again(name: &str, each: &Value) -> Option<i64> {
+    let hours = each.get("hours").and_then(Value::as_i64) == Some(0);
+    let week = each["week"].is_i64() && each.int("week") < if name == LENT { 1 } else { 2 };
+    let holds = [(alone(each), Some(each.num("until") as i64)), (hours, each["back"].as_i64()), (week, each["ends"].as_i64())];
+    holds.into_iter().filter(|(holds, _)| *holds).map(|(_, at)| at).collect::<Option<Vec<i64>>>()?.into_iter().max()
+}
+
+/// One that is used here, and of which nobody knows what is left.
+pub fn unknown(caller: &Caller, known: &Value, but: Option<Provider>) -> Option<Provider> {
+    ALL.into_iter().find(|app| Some(*app) != but && known.get(app.name()).is_none() && signed_in(caller, app.name()) && guarded(caller, app.name()))
 }
 
 /// Changes what is kept of this app.
@@ -239,15 +312,15 @@ fn change(caller: &Caller, app: Provider, how: impl Fn(&mut Map<String, Value>))
 
 /// In the order in which they are to be used.
 fn order(known: &Value, at: f64) -> Vec<(&String, &Value)> {
-    let place = |each: &Value| (out(each), rests(each), soon(each, at).is_none(), soon(each, at).unwrap_or_else(|| -score(each, at)));
+    let place = |name: &str, each: &Value| (out(name, each), rests(each), soon(each, at).is_none(), soon(each, at).unwrap_or_else(|| -score(each, at)));
     let mut all: Vec<_> = known.as_object().into_iter().flatten().collect();
-    all.sort_by(|one, other| place(one.1).partial_cmp(&place(other.1)).unwrap_or(std::cmp::Ordering::Equal));
+    all.sort_by(|one, other| place(one.0, one.1).partial_cmp(&place(other.0, other.1)).unwrap_or(std::cmp::Ordering::Equal));
     all
 }
 
 /// The provider to use next. Empty when nobody knows.
 pub fn best(caller: &Caller, known: &Value, but: &[&str]) -> String {
-    let next = order(known, now()).into_iter().find(|(name, each)| name.as_str() != LENT && !but.contains(&name.as_str()) && !out(each) && guarded(caller, name));
+    let next = order(known, now()).into_iter().find(|(name, each)| name.as_str() != LENT && !but.contains(&name.as_str()) && !out(name, each) && guarded(caller, name));
     next.map(|(name, _)| name.clone()).unwrap_or_default()
 }
 
@@ -255,8 +328,8 @@ pub fn told(known: &Value) -> String {
     let at = now();
     let one = |(name, each): (&String, &Value)| {
         let name = if name == LENT { format!("{LENT}'s models of other makers") } else { name.clone() };
-        if each.is("off") && (name == LENDER.name() || name.starts_with(LENT)) {
-            return format!("{name} did not work, and is tried again in {}", since(each.num("off") + PAUSE - at));
+        if alone(each) && !each.is("off") {
+            return format!("{name} did not work, and is tried again in {}", since(each.num("until") - at));
         }
         if each.is("off") {
             return format!("{name} off, by the user, {} ago", since(at - each.num("off")));
@@ -326,27 +399,28 @@ fn switch(caller: &Caller, off: bool, given: &str) -> Result<()> {
         change(caller, app, |each| {
             each.shift_remove("asked");
         });
-        let known = ask(caller, &[app]);
+        let known = ask(caller, &[app], FRESH);
         let says = told(&known.as_object().into_iter().flatten().filter(|(name, _)| entries(app).contains(&name.as_str())).map(|(name, each)| (name.clone(), each.clone())).collect());
-        let working: Vec<&str> = entries(app).into_iter().filter(|name| !out(&known[*name])).collect();
+        let working: Vec<&str> = entries(app).into_iter().filter(|name| !out(name, &known[*name])).collect();
         if working.is_empty() && !says.is_empty() {
             caller.say(format!("It has run out, and is used again by itself once its limit resets. It says: {says}"));
             return Ok(());
         }
-        if !pause(caller, &working) {
+        if !pause(caller, &working, Some(PAUSE), false) {
             return stop(UNSAVED);
         }
         caller.say(format!("{name} is never switched off for good. It is left alone for {}, and then used again by itself. It says: {}", since(PAUSE), if says.is_empty() { "nothing" } else { &says }));
         return Ok(());
     }
     let known = read(caller);
-    let others = names().iter().filter(|&&each| each != name && known.get(each).is_some_and(|each| each.is("off"))).count();
+    let others = names().iter().filter(|&&each| each != name && known.get(each).is_some_and(|each| each.is("off") || alone(each))).count();
     if off && others == ALL.len() - 1 {
         return stop(format!("{name} stays on: the other two are off, and somebody has to work."));
     }
     let done = change(caller, app, |each| {
         if !off {
             each.shift_remove("off");
+            each.shift_remove("until");
         } else if !each.contains_key("off") {
             each.insert("off".into(), now().into());
         }
@@ -381,8 +455,14 @@ pub fn main(caller: &Caller, words: &[String]) -> i32 {
 
 // ---------------------------------------------------------------- asking them
 
-/// Percent left of the week and of the five hours, and when the week ends (seconds since 1970).
-type Left = (Option<f64>, Option<f64>, Option<i64>);
+/// Percent left of the week and of the five hours, and when each of them ends (seconds since 1970).
+#[derive(Default)]
+struct Left {
+    week: Option<f64>,
+    hours: Option<f64>,
+    ends: Option<i64>,
+    back: Option<i64>,
+}
 /// One for each of its `entries`, or none.
 type Ask = fn(&Caller) -> Vec<Left>;
 
@@ -449,8 +529,9 @@ fn claude(caller: &Caller) -> Option<Left> {
         let found = found.captures(&said)?;
         Some((100.0 - found[1].parse::<f64>().ok()?, found.get(2).map_or("", |rest| rest.as_str())))
     };
-    let week = line(r"week \(all");
-    Some((week.map(|(left, _)| left), line("session").map(|(left, _)| left), week.and_then(|(_, rest)| resets(rest, now()))))
+    let (week, hours) = (line(r"week \(all"), line("session"));
+    let ends = |of: Option<(f64, &str)>| of.and_then(|(_, rest)| resets(rest, now()));
+    Some(Left { week: week.map(|(left, _)| left), hours: hours.map(|(left, _)| left), ends: ends(week), back: ends(hours) })
 }
 
 /// When "resets Jan 5, 2027, 8:30pm (Zone)" is, in the local time it is written in. The date or the year may be missing.
@@ -501,7 +582,8 @@ fn codex(caller: &Caller) -> Option<Left> {
     let windows: Vec<&Value> = ["primary", "secondary"].iter().filter_map(|name| limits.get(*name).filter(|window| window.is_object())).collect();
     let window = |long: bool| windows.iter().find(|each| (each.num("windowDurationMins") > 1440.0) == long);
     let left = |long: bool| window(long).map(|each| 100.0 - each.num("usedPercent"));
-    limits.is_object().then(|| (left(true), left(false), window(true).and_then(|each| each["resetsAt"].as_i64())))
+    let ends = |long: bool| window(long).and_then(|each| each["resetsAt"].as_i64());
+    limits.is_object().then(|| Left { week: left(true), hours: left(false), ends: ends(true), back: ends(false) })
 }
 
 /// Its own models have one limit, and those of the other makers that it lends another.
@@ -512,9 +594,10 @@ fn google(caller: &Caller) -> Vec<Left> {
         let group = said["command"]["data"].list("groups").iter().find(|group| group.str("name").to_lowercase().contains("gemini") == own)?;
         let bucket = |window: &str| group.list("buckets").iter().rfind(|each| !each.is("disabled") && each.str("window") == window);
         let left = |window: &str| bucket(window).map(|each| 100.0 * each.num("remaining_fraction"));
-        Some((left("weekly"), left("5h"), bucket("weekly").and_then(|each| utc(each.str("reset_time")))))
+        let ends = |window: &str| bucket(window).and_then(|each| utc(each.str("reset_time")));
+        Some(Left { week: left("weekly"), hours: left("5h"), ends: ends("weekly"), back: ends("5h") })
     };
-    [true, false].into_iter().map(|own| of(own).unwrap_or((None, None, None))).collect()
+    [true, false].into_iter().map(|own| of(own).unwrap_or_default()).collect()
 }
 
 /// "2027-01-02T01:24:47Z" as seconds since 1970.
